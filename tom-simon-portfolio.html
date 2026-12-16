@@ -1,0 +1,2537 @@
+<!DOCTYPE html>
+<html lang="en" class="dark scroll-smooth"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tom Simon | Mechanical Engineering Portfolio</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest" crossorigin="anonymous"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            slatebg: '#0B0F17',
+            surface: '#111827',
+            surfaceElevated: '#162033',
+            borderline: '#1E293B',
+            cyanAccent: '#38BDF8',
+            amberAccent: '#F59E0B',
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    body {
+      background-color: #0B0F17;
+      color: #E2E8F0;
+      font-family: 'Inter', sans-serif;
+      background-image: 
+        linear-gradient(to right, rgba(30, 41, 59, 0.28) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(30, 41, 59, 0.28) 1px, transparent 1px);
+      background-size: 40px 40px;
+    }
+
+    /* Subtle radial vignette over blueprint grid */
+    .blueprint-vignette {
+      background: radial-gradient(circle at 50% 15%, rgba(56, 189, 248, 0.06) 0%, rgba(11, 15, 23, 0.92) 70%);
+    }
+
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0B0F17;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #1E293B;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334155;
+    }
+
+    /* Edit Mode visual cues */
+    body.edit-mode-active [data-editable="true"] {
+      outline: 1px dashed rgba(56, 189, 248, 0.55);
+      outline-offset: 3px;
+      border-radius: 4px;
+      cursor: text;
+      transition: all 0.15s ease;
+    }
+    body.edit-mode-active [data-editable="true"]:hover,
+    body.edit-mode-active [data-editable="true"]:focus {
+      outline: 1.5px solid #38BDF8;
+      background-color: rgba(56, 189, 248, 0.08);
+    }
+
+    /* Hide edit-only controls when viewing normally */
+    body:not(.edit-mode-active) .edit-only {
+      display: none !important;
+    }
+
+    /* Print styling for clean resume/portfolio export */
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #ffffff !important; color: #0f172a !important; }
+    }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:Inter, system-ui, sans-serif;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:JetBrains Mono, monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.pointer-events-none{pointer-events:none}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.sticky{position:sticky}.inset-0{inset:0px}.bottom-5{bottom:1.25rem}.right-5{right:1.25rem}.top-0{top:0px}.bottom-3{bottom:0.75rem}.left-3{left:0.75rem}.right-3{right:0.75rem}.top-3{top:0.75rem}.z-40{z-index:40}.z-50{z-index:50}.mx-auto{margin-left:auto;margin-right:auto}.my-auto{margin-top:auto;margin-bottom:auto}.mb-1{margin-bottom:0.25rem}.mb-10{margin-bottom:2.5rem}.mb-2{margin-bottom:0.5rem}.mb-3{margin-bottom:0.75rem}.mb-4{margin-bottom:1rem}.mb-6{margin-bottom:1.5rem}.mb-8{margin-bottom:2rem}.mt-0\.5{margin-top:0.125rem}.mt-1{margin-top:0.25rem}.mt-2{margin-top:0.5rem}.mt-4{margin-top:1rem}.line-clamp-3{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3}.block{display:block}.inline-block{display:inline-block}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.hidden{display:none}.aspect-\[4\/3\]{aspect-ratio:4/3}.aspect-\[16\/10\]{aspect-ratio:16/10}.h-16{height:4rem}.h-2{height:0.5rem}.h-3{height:0.75rem}.h-3\.5{height:0.875rem}.h-4{height:1rem}.h-5{height:1.25rem}.h-8{height:2rem}.h-full{height:100%}.max-h-\[92vh\]{max-height:92vh}.min-h-screen{min-height:100vh}.w-2{width:0.5rem}.w-3{width:0.75rem}.w-3\.5{width:0.875rem}.w-4{width:1rem}.w-5{width:1.25rem}.w-8{width:2rem}.w-full{width:100%}.min-w-0{min-width:0px}.max-w-2xl{max-width:42rem}.max-w-4xl{max-width:56rem}.max-w-6xl{max-width:72rem}.max-w-md{max-width:28rem}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}@keyframes pulse{50%{opacity:.5}}.animate-pulse{animation:pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite}.cursor-pointer{cursor:pointer}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-center{align-items:center}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1{gap:0.25rem}.gap-1\.5{gap:0.375rem}.gap-10{gap:2.5rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-3{gap:0.75rem}.gap-4{gap:1rem}.gap-6{gap:1.5rem}.gap-8{gap:2rem}.space-y-3 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.75rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.75rem * var(--tw-space-y-reverse))}.space-y-4 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem * var(--tw-space-y-reverse))}.space-y-5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.25rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.25rem * var(--tw-space-y-reverse))}.space-y-6 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.5rem * var(--tw-space-y-reverse))}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.scroll-smooth{scroll-behavior:smooth}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rounded{border-radius:0.25rem}.rounded-2xl{border-radius:1rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-xl{border-radius:0.75rem}.rounded-md{border-radius:0.375rem}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-borderline{--tw-border-opacity:1;border-color:rgb(30 41 59 / var(--tw-border-opacity, 1))}.border-rose-500\/30{border-color:rgb(244 63 94 / 0.3)}.border-sky-500\/30{border-color:rgb(14 165 233 / 0.3)}.border-slate-700{--tw-border-opacity:1;border-color:rgb(51 65 85 / var(--tw-border-opacity, 1))}.border-slate-700\/80{border-color:rgb(51 65 85 / 0.8)}.border-slate-800{--tw-border-opacity:1;border-color:rgb(30 41 59 / var(--tw-border-opacity, 1))}.border-slate-800\/80{border-color:rgb(30 41 59 / 0.8)}.border-transparent{border-color:transparent}.border-sky-500\/25{border-color:rgb(14 165 233 / 0.25)}.border-sky-500\/40{border-color:rgb(14 165 233 / 0.4)}.bg-amber-400{--tw-bg-opacity:1;background-color:rgb(251 191 36 / var(--tw-bg-opacity, 1))}.bg-black\/75{background-color:rgb(0 0 0 / 0.75)}.bg-black\/80{background-color:rgb(0 0 0 / 0.8)}.bg-rose-500\/15{background-color:rgb(244 63 94 / 0.15)}.bg-rose-600{--tw-bg-opacity:1;background-color:rgb(225 29 72 / var(--tw-bg-opacity, 1))}.bg-sky-500{--tw-bg-opacity:1;background-color:rgb(14 165 233 / var(--tw-bg-opacity, 1))}.bg-sky-500\/10{background-color:rgb(14 165 233 / 0.1)}.bg-sky-500\/15{background-color:rgb(14 165 233 / 0.15)}.bg-sky-500\/20{background-color:rgb(14 165 233 / 0.2)}.bg-sky-950\/80{background-color:rgb(8 47 73 / 0.8)}.bg-slate-500{--tw-bg-opacity:1;background-color:rgb(100 116 139 / var(--tw-bg-opacity, 1))}.bg-slate-800{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.bg-slate-900{--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity, 1))}.bg-slate-950\/75{background-color:rgb(2 6 23 / 0.75)}.bg-slatebg{--tw-bg-opacity:1;background-color:rgb(11 15 23 / var(--tw-bg-opacity, 1))}.bg-slatebg\/90{background-color:rgb(11 15 23 / 0.9)}.bg-surface{--tw-bg-opacity:1;background-color:rgb(17 24 39 / var(--tw-bg-opacity, 1))}.bg-transparent{background-color:transparent}.object-cover{object-fit:cover}.p-1\.5{padding:0.375rem}.p-2{padding:0.5rem}.p-3{padding:0.75rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.p-6{padding:1.5rem}.p-1{padding:0.25rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-4{padding-left:1rem;padding-right:1rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-16{padding-top:4rem;padding-bottom:4rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-4{padding-top:1rem;padding-bottom:1rem}.py-8{padding-top:2rem;padding-bottom:2rem}.px-2{padding-left:0.5rem;padding-right:0.5rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.pb-16{padding-bottom:4rem}.pb-2{padding-bottom:0.5rem}.pt-12{padding-top:3rem}.pt-2{padding-top:0.5rem}.text-center{text-align:center}.font-mono{font-family:JetBrains Mono, monospace}.text-2xl{font-size:1.5rem;line-height:2rem}.text-4xl{font-size:2.25rem;line-height:2.5rem}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-base{font-size:1rem;line-height:1.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-relaxed{line-height:1.625}.tracking-tight{letter-spacing:-0.025em}.tracking-wider{letter-spacing:0.05em}.text-amber-400{--tw-text-opacity:1;color:rgb(251 191 36 / var(--tw-text-opacity, 1))}.text-rose-300{--tw-text-opacity:1;color:rgb(253 164 175 / var(--tw-text-opacity, 1))}.text-sky-200{--tw-text-opacity:1;color:rgb(186 230 253 / var(--tw-text-opacity, 1))}.text-sky-300{--tw-text-opacity:1;color:rgb(125 211 252 / var(--tw-text-opacity, 1))}.text-sky-400{--tw-text-opacity:1;color:rgb(56 189 248 / var(--tw-text-opacity, 1))}.text-slate-200{--tw-text-opacity:1;color:rgb(226 232 240 / var(--tw-text-opacity, 1))}.text-slate-300{--tw-text-opacity:1;color:rgb(203 213 225 / var(--tw-text-opacity, 1))}.text-slate-400{--tw-text-opacity:1;color:rgb(148 163 184 / var(--tw-text-opacity, 1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139 / var(--tw-text-opacity, 1))}.text-slate-950{--tw-text-opacity:1;color:rgb(2 6 23 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77 / var(--tw-text-opacity, 1))}.underline{-webkit-text-decoration-line:underline;text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgb(0 0 0 / 0.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-md{--tw-shadow:0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color), 0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-sm{--tw-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color), 0 8px 10px -6px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-sky-500\/10{--tw-shadow-color:rgb(14 165 233 / 0.1);--tw-shadow:var(--tw-shadow-colored)}.backdrop-blur-md{--tw-backdrop-blur:blur(12px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.backdrop-blur-sm{--tw-backdrop-blur:blur(4px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.duration-200{transition-duration:200ms}.duration-300{transition-duration:300ms}.selection\:bg-sky-500\/30 *::selection{background-color:rgb(14 165 233 / 0.3)}.selection\:text-sky-200 *::selection{--tw-text-opacity:1;color:rgb(186 230 253 / var(--tw-text-opacity, 1))}.selection\:bg-sky-500\/30::selection{background-color:rgb(14 165 233 / 0.3)}.selection\:text-sky-200::selection{--tw-text-opacity:1;color:rgb(186 230 253 / var(--tw-text-opacity, 1))}.hover\:border-slate-700:hover{--tw-border-opacity:1;border-color:rgb(51 65 85 / var(--tw-border-opacity, 1))}.hover\:border-sky-500\/40:hover{border-color:rgb(14 165 233 / 0.4)}.hover\:border-sky-500\/50:hover{border-color:rgb(14 165 233 / 0.5)}.hover\:bg-rose-500:hover{--tw-bg-opacity:1;background-color:rgb(244 63 94 / var(--tw-bg-opacity, 1))}.hover\:bg-rose-500\/25:hover{background-color:rgb(244 63 94 / 0.25)}.hover\:bg-sky-400:hover{--tw-bg-opacity:1;background-color:rgb(56 189 248 / var(--tw-bg-opacity, 1))}.hover\:bg-sky-500\/25:hover{background-color:rgb(14 165 233 / 0.25)}.hover\:bg-sky-500\/30:hover{background-color:rgb(14 165 233 / 0.3)}.hover\:bg-slate-700:hover{--tw-bg-opacity:1;background-color:rgb(51 65 85 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-800:hover{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-800\/60:hover{background-color:rgb(30 41 59 / 0.6)}.hover\:bg-sky-500\/10:hover{background-color:rgb(14 165 233 / 0.1)}.hover\:bg-sky-500\/15:hover{background-color:rgb(14 165 233 / 0.15)}.hover\:text-rose-400:hover{--tw-text-opacity:1;color:rgb(251 113 133 / var(--tw-text-opacity, 1))}.hover\:text-sky-400:hover{--tw-text-opacity:1;color:rgb(56 189 248 / var(--tw-text-opacity, 1))}.hover\:text-slate-200:hover{--tw-text-opacity:1;color:rgb(226 232 240 / var(--tw-text-opacity, 1))}.hover\:text-white:hover{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.hover\:shadow-sky-500\/5:hover{--tw-shadow-color:rgb(14 165 233 / 0.05);--tw-shadow:var(--tw-shadow-colored)}.focus\:border-sky-400:focus{--tw-border-opacity:1;border-color:rgb(56 189 248 / var(--tw-border-opacity, 1))}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.group:hover .group-hover\:scale-\[1\.03\]{--tw-scale-x:1.03;--tw-scale-y:1.03;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.group:hover .group-hover\:border-sky-400{--tw-border-opacity:1;border-color:rgb(56 189 248 / var(--tw-border-opacity, 1))}.group:hover .group-hover\:text-sky-400{--tw-text-opacity:1;color:rgb(56 189 248 / var(--tw-text-opacity, 1))}@media (min-width: 640px){.sm\:inline{display:inline}.sm\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.sm\:flex-row{flex-direction:row}.sm\:items-end{align-items:flex-end}.sm\:items-center{align-items:center}.sm\:gap-3{gap:0.75rem}.sm\:p-10{padding:2.5rem}.sm\:p-6{padding:1.5rem}.sm\:px-6{padding-left:1.5rem;padding-right:1.5rem}.sm\:text-3xl{font-size:1.875rem;line-height:2.25rem}.sm\:text-5xl{font-size:3rem;line-height:1}.sm\:text-base{font-size:1rem;line-height:1.5rem}.sm\:text-lg{font-size:1.125rem;line-height:1.75rem}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}.sm\:text-xl{font-size:1.25rem;line-height:1.75rem}}@media (min-width: 768px){.md\:flex{display:flex}.md\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.md\:flex-row{flex-direction:row}.md\:items-end{align-items:flex-end}.md\:py-20{padding-top:5rem;padding-bottom:5rem}.md\:pb-24{padding-bottom:6rem}.md\:pt-20{padding-top:5rem}.md\:text-6xl{font-size:3.75rem;line-height:1}}@media (min-width: 1024px){.lg\:col-span-4{grid-column:span 4 / span 4}.lg\:col-span-5{grid-column:span 5 / span 5}.lg\:col-span-7{grid-column:span 7 / span 7}.lg\:col-span-8{grid-column:span 8 / span 8}.lg\:grid-cols-12{grid-template-columns:repeat(12, minmax(0, 1fr))}.lg\:grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}}</style><script id="embedded-portfolio-state" type="application/json">{"profile":{"name":"Tom Simon","role":"Mechanical Engineering Student & Landing Gear Lead at Amador UAVs","status":"High School Sophomore • Open to MechE / R&D Internships","bio":"I design, prototype, and test structural aerospace hardware—from carbon fiber composite landing gear assemblies for autonomous UAVs to precision FDM 3D-printed mechanisms. Experienced in Onshape, Autodesk Fusion, composite layups, laser cutting, and rapid shop fabrication.","location":"Pleasanton, CA","image":"https://placehold.co/600x450/111827/38bdf8?text=Amador+UAVs+%7C+CAD+%26+Composites","statTeam":"Amador UAVs","statRole":"Landing Gear Lead","statCad":"Onshape & Fusion","statGrade":"10th Grade (Sophomore)"},"categories":["All Projects","Amador UAVs","CAD & Design","Composites & Fab"],"projects":[{"id":"proj-uav-gear","title":"Autonomous UAV Landing Gear System","category":"Amador UAVs","date":"2025 – Present","coverImage":"https://placehold.co/800x450/0f172a/38bdf8?text=Amador+UAVs+Landing+Gear+Assembly","summary":"Leading the mechanical design, carbon fiber layup manufacturing, and drop-impact testing of a lightweight, high-stiffness landing gear assembly for Amador UAVs' competition aircraft.","tags":["Onshape","Carbon Fiber Layup","FDM 3D Printing","UAV Structures"],"subprojects":[{"id":"sub-gear-overview","tabTitle":"1. System Overview","heading":"Full Landing Gear Architecture & Load Requirements","description":"Designed to absorb vertical hard-landing sink rates while maintaining ground clearance for ventral payloads and LiDAR sensors. Iterated in Onshape with parametric mounting brackets so strut angles and track width can be adjusted without rebuilding the assembly.","image":"https://placehold.co/800x450/111827/38bdf8?text=Onshape+Full+Gear+Assembly","specs":[{"label":"Target Mass Budget","value":"< 420 g total assembly"},{"label":"Primary CAD","value":"Onshape (Parametric Assembly)"},{"label":"Design Load Factor","value":"3.5G hard-landing impact"},{"label":"Status","value":"Flight-Ready Prototype v2"}]},{"id":"sub-gear-cf","tabTitle":"2. Carbon Fiber Struts","heading":"Wet Layup & Vacuum-Bagged Carbon Fiber Strut Fabrication","description":"Fabricated custom curved main gear legs using bidirectional 3K twill carbon fiber weave and structural epoxy over a CNC/laser-cut foam and MDF mold. Optimized fiber orientation (0°/90° and ±45° plies) to resist bending moments while flexing slightly to dissipate landing energy.","image":"https://placehold.co/800x450/111827/f59e0b?text=Carbon+Fiber+Layup+Struts","specs":[{"label":"Material","value":"3K Twill Carbon Fiber + Epoxy"},{"label":"Layup Schedule","value":"6-ply quasi-isotropic"},{"label":"Weight Savings","value":"38% lighter than 6061-T6 aluminum"},{"label":"Post-Processing","value":"Laser-guided trim & sealed edges"}]},{"id":"sub-gear-mounts","tabTitle":"3. Fuselage Mounts (CAD/FDM)","heading":"3D-Printed Fuselage Hardpoints & Shear-Pin Joint","description":"Modeled interlocking fuselage mounting clevises in Autodesk Fusion and Onshape. Printed functional prototypes in carbon-fiber-reinforced PETG/Nylon with brass heat-set inserts and sacrificial nylon shear bolts to protect the main airframe during extreme crash loads.","image":"https://placehold.co/800x450/111827/38bdf8?text=FDM+Fuselage+Clevis+Joint","specs":[{"label":"FDM Material","value":"PETG-CF / ASA (0.2mm layer)"},{"label":"Hardware","value":"M4 316 Stainless + Heat-Set Inserts"},{"label":"Fail-Safe Feature","value":"Sacrificial M3 Nylon Shear Pin"},{"label":"Tolerance Fit","value":"±0.15 mm calibrated bore fit"}]}]},{"id":"proj-drone-testbed","title":"Modular Carbon-FDM Quadcopter Airframe","category":"CAD & Design","date":"2025","coverImage":"https://placehold.co/800x450/0f172a/f59e0b?text=Modular+UAV+Airframe+CAD","summary":"Custom 5-inch autonomous testbed frame combining laser-cut carbon fiber center plates with vibration-isolated FDM TPU/PETG motor mounts and avionics bays.","tags":["Autodesk Fusion","Laser Cutting","TPU Dampening","DFM"],"subprojects":[{"id":"sub-frame-cad","tabTitle":"1. Frame CAD & Packaging","heading":"Avionics Stack Packaging & Center-of-Gravity Balancing","description":"Modeled every electronic component (flight controller, ESC, GPS mast, battery) in Autodesk Fusion to ensure the center of gravity aligned within 1.5 mm of the thrust center.","image":"https://placehold.co/800x450/111827/f59e0b?text=Fusion+360+Avionics+Layout","specs":[{"label":"CAD Suite","value":"Autodesk Fusion"},{"label":"Wheelbase","value":"225 mm True-X"},{"label":"Dry Weight","value":"148 g (Frame + Hardware)"},{"label":"CG Accuracy","value":"Within 1.2 mm of geometric center"}]},{"id":"sub-frame-tpu","tabTitle":"2. TPU Vibration Mounts","heading":"95A TPU Gyro & Camera Isolation Mounts","description":"Tuned extrusion temperatures and retraction settings on my FDM printer to produce flexible 95A TPU soft-mounts that reduced high-frequency motor noise reaching the IMU.","image":"https://placehold.co/800x450/111827/38bdf8?text=FDM+TPU+Vibration+Isolators","specs":[{"label":"Filament","value":"95A Shore Hardness TPU"},{"label":"Infill Strategy","value":"25% Gyroid for isotropic flex"},{"label":"Nozzle Temp","value":"228°C Direct Drive"},{"label":"Result","value":"Cleaner gyro logs at full throttle"}]}]},{"id":"proj-test-rig","title":"Laser-Cut & Hardwood Drop-Test Rig","category":"Composites & Fab","date":"2024 – 2025","coverImage":"https://placehold.co/800x450/0f172a/38bdf8?text=Vertical+Drop+Test+Rig","summary":"Shop-built vertical guide rail test stand combining Baltic birch laser-cut carriages, hardwood framing, and linear bearings to measure landing gear deflection under controlled drop heights.","tags":["Laser Cutting","Woodworking","Test Engineering","Onshape"],"subprojects":[{"id":"sub-rig-structure","tabTitle":"1. Frame & Guide Carriage","heading":"Woodworking Base & Laser-Cut Birch Carriage","description":"Built a rigid hardwood A-frame base using mortise-and-tenon joinery and fabricated a slotted Baltic birch plywood carriage on the laser cutter with kerf-compensated finger joints.","image":"https://placehold.co/800x450/111827/38bdf8?text=Laser+Cut+Carriage+%26+Base","specs":[{"label":"Materials","value":"Poplar Hardwood + 6mm Baltic Birch"},{"label":"Laser Kerf Offset","value":"0.08 mm press-fit joints"},{"label":"Max Drop Height","value":"1.2 meters"},{"label":"Instrumentation","value":"High-speed 240fps scale backdrop"}]}]}],"skills":[{"id":"skill-cad","category":"CAD & Engineering Design","icon":"box","items":["Onshape (Assemblies & Drawings)","Autodesk Fusion (Fusion 360)","Parametric Modeling","Design for Manufacturing (DFM)","Tolerance Stack-up & Fits"]},{"id":"skill-composites","category":"Composites & Shop Fabrication","icon":"layers","items":["Carbon Fiber Wet Layups","Mold Making & Vacuum Bagging","CO2 Laser Cutting (Acrylic/Birch)","Woodworking & Joinery","Hand & Power Tool Prototyping"]},{"id":"skill-3dp","category":"Additive Manufacturing (FDM)","icon":"printer","items":["FDM 3D Printing & Calibration","PLA, PETG, ASA, 95A TPU","Carbon-Fiber Filled Filaments","Print Orientation for Strength","Heat-Set Inserts & Post-Processing"]},{"id":"skill-aero","category":"UAV & Aerospace Systems","icon":"compass","items":["UAV Landing Gear Design","Structural Load Path Analysis","Drop & Impact Testing","Airframe Hardware Integration","Weight & CG Optimization"]}],"experience":[{"id":"exp-1","role":"Landing Gear Lead","organization":"Amador UAVs (Competitive Autonomous Aircraft Team)","period":"2025 – Present","description":"Lead mechanical design, CAD modeling (Onshape), and carbon fiber fabrication for the aircraft's landing gear subsystem. Coordinate interface tolerances with airframe and avionics subteams, run drop-test validations, and mentor newer members on FDM 3D printing and composite safety."},{"id":"exp-2","role":"Mechanical Engineering Student & Maker","organization":"High School Engineering & Personal Workshop","period":"2024 – Present","description":"Design and fabricate custom mechanical assemblies using Autodesk Fusion, Onshape, FDM 3D printers, laser cutters, and woodworking tools. Focused on iterative prototyping, empirical testing, and clean engineering documentation."}],"contact":{"heading":"Looking for a dedicated Mechanical Engineering intern or collaborator?","subtext":"I'm currently a high school sophomore actively building UAV structures and hardware projects, and open to summer or part-time mechanical engineering, R&D, and fabrication internships. Feel free to reach out!","email":"tom.simon@example.com","cadPortfolio":"onshape.com/u/tom-simon-mech","linkedin":"linkedin.com/in/tom-simon-uav"}}</script></head>
+<body class="min-h-screen antialiased selection:bg-sky-500/30 selection:text-sky-200">
+
+  <!-- Toast Notification Container (Replaces alert/confirm) -->
+  <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- Confirmation Dialog Modal (Replaces confirm) -->
+  <div id="confirm-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+    <div class="bg-surface border border-slate-700 rounded-xl max-w-md w-full p-6 shadow-2xl">
+      <div class="flex items-center gap-3 text-amber-400 mb-3">
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="alert-triangle" aria-hidden="true" class="lucide lucide-alert-triangle w-5 h-5"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg>
+        <h3 id="confirm-title" class="font-semibold text-white text-lg">Confirm Action</h3>
+      </div>
+      <p id="confirm-message" class="text-slate-300 text-sm mb-6 leading-relaxed">Are you sure you want to proceed?</p>
+      <div class="flex justify-end gap-3">
+        <button id="confirm-cancel-btn" class="px-4 py-2 rounded-lg text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition">Cancel</button>
+        <button id="confirm-ok-btn" class="px-4 py-2 rounded-lg text-sm font-medium bg-rose-600 hover:bg-rose-500 text-white transition">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Top Navigation & Edit Controls -->
+  <header class="sticky top-0 z-40 border-b border-borderline bg-slatebg/90 backdrop-blur-md no-print">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+      <!-- Brand / Callsign -->
+      <a href="#top" class="flex items-center gap-2.5 group">
+        <div class="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400 group-hover:border-sky-400 transition">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="compass" aria-hidden="true" class="lucide lucide-compass w-4 h-4"><circle cx="12" cy="12" r="10"></circle><path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"></path></svg>
+        </div>
+        <div class="flex flex-col">
+          <span id="nav-name" class="text-sm font-semibold text-white tracking-tight">Tom Simon</span>
+          <span class="text-[11px] font-mono text-slate-400">MECH.ENG // PORTFOLIO</span>
+        </div>
+      </a>
+
+      <!-- Section Links -->
+      <nav class="hidden md:flex items-center gap-6 text-sm text-slate-300">
+        <a href="#projects" class="hover:text-sky-400 transition">Projects</a>
+        <a href="#skills" class="hover:text-sky-400 transition">Capabilities</a>
+        <a href="#experience" class="hover:text-sky-400 transition">Experience</a>
+        <a href="#contact" class="hover:text-sky-400 transition">Contact</a>
+      </nav>
+
+      <!-- Edit Mode & Export Controls -->
+      <div class="flex items-center gap-2 sm:gap-3">
+        <button id="toggle-edit-btn" onclick="toggleEditMode()" class="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium border border-slate-700 bg-surface hover:bg-slate-800 text-slate-200 transition shadow-sm">
+          <span id="edit-indicator" class="w-2 h-2 rounded-full bg-slate-500"></span>
+          <span id="edit-btn-label">Edit Mode: OFF</span>
+        </button>
+
+        <button onclick="exportStandaloneHTML()" title="Download your customized portfolio as a standalone HTML file" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="download" aria-hidden="true" class="lucide lucide-download w-3.5 h-3.5"><path d="M12 15V3"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path></svg>
+          <span class="hidden sm:inline">Save HTML</span>
+        </button>
+
+        <button onclick="promptResetData()" title="Reset portfolio back to starter template" class="edit-only p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 border border-transparent hover:border-slate-700 transition">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="rotate-ccw" aria-hidden="true" class="lucide lucide-rotate-ccw w-4 h-4"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Edit Mode Helper Banner -->
+    <div id="edit-banner" class="hidden bg-sky-950/80 border-b border-sky-500/30 px-4 py-2 text-xs text-sky-200">
+      <div class="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="edit-3" aria-hidden="true" class="lucide lucide-edit-3 w-3.5 h-3.5 text-sky-400 shrink-0"><path d="M13 21h8"></path><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path></svg>
+          <span><strong>Edit Mode Active:</strong> Click any outlined text to type directly. Changes auto-save to your browser. Click <strong>Save HTML</strong> anytime to download your finished site.</span>
+        </div>
+        <button onclick="exportJSONBackup()" class="font-mono underline hover:text-white">Export JSON Backup</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main id="top" class="blueprint-vignette">
+
+    <!-- HERO SECTION -->
+    <section class="max-w-6xl mx-auto px-4 sm:px-6 pt-12 pb-16 md:pt-20 md:pb-24 border-b border-borderline">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+        <!-- Left Column: Intro & Bio -->
+        <div class="lg:col-span-8 space-y-6">
+          <!-- Status Badge -->
+          <div class="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-surface border border-slate-700/80 text-xs font-mono">
+            <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+            <span id="hero-status" data-editable="true" data-path="profile.status" class="text-slate-200" contenteditable="false" data-bound="true">High School Sophomore • Open to MechE / R&amp;D Internships</span>
+          </div>
+
+          <!-- Name & Headline -->
+          <div class="space-y-3">
+            <h1 id="hero-name" data-editable="true" data-path="profile.name" class="text-4xl sm:text-5xl md:text-6xl font-bold tracking-tight text-white" contenteditable="false" data-bound="true">Tom Simon</h1>
+            <p id="hero-role" data-editable="true" data-path="profile.role" class="text-lg sm:text-xl font-medium text-sky-400" contenteditable="false" data-bound="true">Mechanical Engineering Student &amp; Landing Gear Lead at Amador UAVs</p>
+          </div>
+
+          <!-- Bio Paragraph -->
+          <p id="hero-bio" data-editable="true" data-path="profile.bio" class="text-slate-300 text-base sm:text-lg leading-relaxed max-w-2xl" contenteditable="false" data-bound="true">I design, prototype, and test structural aerospace hardware—from carbon fiber composite landing gear assemblies for autonomous UAVs to precision FDM 3D-printed mechanisms. Experienced in Onshape, Autodesk Fusion, composite layups, laser cutting, and rapid shop fabrication.</p>
+
+          <!-- Action Buttons & Quick Specs -->
+          <div class="flex flex-wrap items-center gap-3 pt-2">
+            <a href="#projects" class="px-5 py-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition flex items-center gap-2 shadow-lg shadow-sky-500/10">
+              <span>Explore Engineering Projects</span>
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="arrow-down-right" aria-hidden="true" class="lucide lucide-arrow-down-right w-4 h-4"><path d="m7 7 10 10"></path><path d="M17 7v10H7"></path></svg>
+            </a>
+            <a href="#contact" class="px-5 py-2.5 rounded-lg bg-surface hover:bg-slate-800 text-slate-200 border border-slate-700 font-medium text-sm transition">
+              Get in Touch
+            </a>
+            <button onclick="window.print()" class="px-4 py-2.5 rounded-lg bg-transparent hover:bg-slate-800/60 text-slate-400 hover:text-slate-200 border border-slate-800 font-mono text-xs transition flex items-center gap-1.5">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="printer" aria-hidden="true" class="lucide lucide-printer w-3.5 h-3.5"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"></path><rect x="6" y="14" width="12" height="8" rx="1"></rect></svg>
+              <span>Print / PDF</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Right Column: Profile / Engineering Spec Card -->
+        <div class="lg:col-span-4">
+          <div class="bg-surface border border-borderline rounded-2xl p-5 shadow-xl relative overflow-hidden">
+            <!-- Technical Corner Markers -->
+            <div class="flex items-center justify-between text-[11px] font-mono text-slate-500 mb-4 pb-2 border-b border-slate-800">
+              <span>ID // ENG-2029</span>
+              <span id="hero-location" data-editable="true" data-path="profile.location" contenteditable="false" data-bound="true">Pleasanton, CA</span>
+            </div>
+
+            <!-- Profile / CAD Avatar Image -->
+            <div class="relative group rounded-xl overflow-hidden bg-slate-900 border border-slate-800 aspect-[4/3] mb-4">
+              <img id="hero-image" src="https://placehold.co/600x450/111827/38bdf8?text=Amador+UAVs+%7C+CAD+%26+Composites" alt="Engineering Profile" class="w-full h-full object-cover" onerror="this.src='https://placehold.co/600x450/111827/38bdf8?text=Engineering+Photo'">
+              <!-- Image Upload Overlay in Edit Mode -->
+              <div class="edit-only absolute inset-0 bg-slate-950/75 flex flex-col items-center justify-center gap-2 p-3 text-center">
+                <label class="cursor-pointer px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 transition">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="upload" aria-hidden="true" class="lucide lucide-upload w-3.5 h-3.5"><path d="M12 3v12"></path><path d="m17 8-5-5-5 5"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path></svg>
+                  <span>Upload Photo</span>
+                  <input type="file" accept="image/*" class="hidden" onchange="handleImageUpload(event, 'profile.image')">
+                </label>
+                <button onclick="promptImageURL('profile.image')" class="text-[11px] font-mono text-slate-300 underline hover:text-white">Or paste image URL</button>
+              </div>
+            </div>
+
+            <!-- Quick Telemetry Stats -->
+            <div class="grid grid-cols-2 gap-3 text-xs">
+              <div class="p-3 rounded-xl bg-slatebg border border-slate-800/80">
+                <span class="block font-mono text-[10px] text-slate-400 uppercase">Primary Team</span>
+                <span id="stat-team" data-editable="true" data-path="profile.statTeam" class="font-semibold text-white mt-0.5 block" contenteditable="false" data-bound="true">Amador UAVs</span>
+              </div>
+              <div class="p-3 rounded-xl bg-slatebg border border-slate-800/80">
+                <span class="block font-mono text-[10px] text-slate-400 uppercase">Lead Role</span>
+                <span id="stat-role" data-editable="true" data-path="profile.statRole" class="font-semibold text-amber-400 mt-0.5 block" contenteditable="false" data-bound="true">Landing Gear Lead</span>
+              </div>
+              <div class="p-3 rounded-xl bg-slatebg border border-slate-800/80">
+                <span class="block font-mono text-[10px] text-slate-400 uppercase">Primary CAD</span>
+                <span id="stat-cad" data-editable="true" data-path="profile.statCad" class="font-semibold text-sky-400 mt-0.5 block" contenteditable="false" data-bound="true">Onshape &amp; Fusion</span>
+              </div>
+              <div class="p-3 rounded-xl bg-slatebg border border-slate-800/80">
+                <span class="block font-mono text-[10px] text-slate-400 uppercase">Grade Level</span>
+                <span id="stat-grade" data-editable="true" data-path="profile.statGrade" class="font-semibold text-white mt-0.5 block" contenteditable="false" data-bound="true">10th Grade (Sophomore)</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PROJECTS SECTION (WITH CATEGORY TABS & SUBPROJECT TABS) -->
+    <section id="projects" class="max-w-6xl mx-auto px-4 sm:px-6 py-16 md:py-20 border-b border-borderline">
+      <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+        <div>
+          <div class="flex items-center gap-2 text-xs font-mono text-sky-400 uppercase tracking-wider mb-2">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="layers" aria-hidden="true" class="lucide lucide-layers w-3.5 h-3.5"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></svg>
+            <span>Hardware &amp; CAD Archive</span>
+          </div>
+          <h2 class="text-2xl sm:text-3xl font-bold text-white tracking-tight">Engineering Projects</h2>
+          <p class="text-slate-400 text-sm mt-1">Select a project card to inspect subproject tabs, CAD assemblies, materials, and test results.</p>
+        </div>
+
+        <!-- Add Project Button (Edit Mode) -->
+        <button onclick="addNewProject()" class="edit-only inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition shadow-md">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="plus" aria-hidden="true" class="lucide lucide-plus w-4 h-4"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+          <span>Add New Project</span>
+        </button>
+      </div>
+
+      <!-- Category Filter Tabs -->
+      <div class="flex flex-wrap items-center gap-2 mb-8 pb-2 border-b border-slate-800/80" id="category-tabs-container"><div class="inline-flex items-center gap-1"><button class="px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium bg-sky-500 text-slate-950 shadow-sm transition">All Projects</button></div><div class="inline-flex items-center gap-1"><button class="px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium bg-surface hover:bg-slate-800 text-slate-300 border border-slate-800 transition">Amador UAVs</button></div><div class="inline-flex items-center gap-1"><button class="px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium bg-surface hover:bg-slate-800 text-slate-300 border border-slate-800 transition">CAD &amp; Design</button></div><div class="inline-flex items-center gap-1"><button class="px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium bg-surface hover:bg-slate-800 text-slate-300 border border-slate-800 transition">Composites &amp; Fab</button></div></div>
+
+      <!-- Projects Grid -->
+      <div id="projects-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"><article class="group bg-surface border border-borderline hover:border-sky-500/50 rounded-2xl overflow-hidden flex flex-col transition-all duration-200 shadow-lg hover:shadow-sky-500/5">
+          <div class="relative aspect-[16/10] bg-slate-900 overflow-hidden border-b border-slate-800 cursor-pointer" onclick="openProjectModal('proj-uav-gear')">
+            <img src="https://placehold.co/800x450/0f172a/38bdf8?text=Amador+UAVs+Landing+Gear+Assembly" alt="Autonomous UAV Landing Gear System" class="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300" onerror="this.src='https://placehold.co/800x450/111827/38bdf8?text=CAD+Project'">
+            <div class="absolute top-3 left-3 flex items-center gap-2">
+              <span class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-slatebg/90 text-sky-300 border border-slate-700 backdrop-blur-sm">
+                Amador UAVs
+              </span>
+            </div>
+            <div class="absolute bottom-3 right-3">
+              <span class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-slatebg/90 text-amber-300 border border-slate-700 backdrop-blur-sm flex items-center gap-1">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="folder-tree" aria-hidden="true" class="lucide lucide-folder-tree w-3 h-3"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M3 5a2 2 0 0 0 2 2h3"></path><path d="M3 3v13a2 2 0 0 0 2 2h3"></path></svg>
+                3 Subprojects
+              </span>
+            </div>
+          </div>
+
+          <div class="p-5 flex-1 flex flex-col justify-between space-y-4">
+            <div class="space-y-2">
+              <div class="flex items-center justify-between text-xs font-mono text-slate-400">
+                <span>2025 – Present</span>
+              </div>
+              <h3 onclick="openProjectModal('proj-uav-gear')" class="text-lg font-bold text-white group-hover:text-sky-400 transition cursor-pointer">
+                Autonomous UAV Landing Gear System
+              </h3>
+              <p class="text-slate-400 text-sm line-clamp-3 leading-relaxed">
+                Leading the mechanical design, carbon fiber layup manufacturing, and drop-impact testing of a lightweight, high-stiffness landing gear assembly for Amador UAVs' competition aircraft.
+              </p>
+            </div>
+
+            <div class="space-y-4 pt-2">
+              <!-- Tags -->
+              <div class="flex flex-wrap gap-1.5">
+                
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-slatebg text-slate-300 border border-slate-800">
+                    Onshape
+                  </span>
+                
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-slatebg text-slate-300 border border-slate-800">
+                    Carbon Fiber Layup
+                  </span>
+                
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-slatebg text-slate-300 border border-slate-800">
+                    FDM 3D Printing
+                  </span>
+                
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-slatebg text-slate-300 border border-slate-800">
+                    UAV Structures
+                  </span>
+                
+              </div>
+
+              <!-- Inspect Subprojects Button -->
+              <button onclick="openProjectModal('proj-uav-gear')" class="w-full py-2.5 px-4 rounded-xl bg-slatebg hover:bg-sky-500/15 text-sky-400 border border-slate-800 hover:border-sky-500/40 text-xs font-mono font-medium flex items-center justify-center gap-2 transition">
+                <span>Inspect Subprojects &amp; CAD</span>
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="arrow-up-right" aria-hidden="true" class="lucide lucide-arrow-up-right w-3.5 h-3.5"><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></svg>
+              </button>
+            </div>
+          </div>
+        </article><article class="group bg-surface border border-borderline hover:border-sky-500/50 rounded-2xl overflow-hidden flex flex-col transition-all duration-200 shadow-lg hover:shadow-sky-500/5">
+          <div class="relative aspect-[16/10] bg-slate-900 overflow-hidden border-b border-slate-800 cursor-pointer" onclick="openProjectModal('proj-drone-testbed')">
+            <img src="https://placehold.co/800x450/0f172a/f59e0b?text=Modular+UAV+Airframe+CAD" alt="Modular Carbon-FDM Quadcopter Airframe" class="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300" onerror="this.src='https://placehold.co/800x450/111827/38bdf8?text=CAD+Project'">
+            <div class="absolute top-3 left-3 flex items-center gap-2">
+              <span class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-slatebg/90 text-sky-300 border border-slate-700 backdrop-blur-sm">
+                CAD &amp; Design
+              </span>
+            </div>
+            <div class="absolute bottom-3 right-3">
+              <span class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-slatebg/90 text-amber-300 border border-slate-700 backdrop-blur-sm flex items-center gap-1">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="folder-tree" aria-hidden="true" class="lucide lucide-folder-tree w-3 h-3"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M3 5a2 2 0 0 0 2 2h3"></path><path d="M3 3v13a2 2 0 0 0 2 2h3"></path></svg>
+                2 Subprojects
+              </span>
+            </div>
+          </div>
+
+          <div class="p-5 flex-1 flex flex-col justify-between space-y-4">
+            <div class="space-y-2">
+              <div class="flex items-center justify-between text-xs font-mono text-slate-400">
+                <span>2025</span>
+              </div>
+              <h3 onclick="openProjectModal('proj-drone-testbed')" class="text-lg font-bold text-white group-hover:text-sky-400 transition cursor-pointer">
+                Modular Carbon-FDM Quadcopter Airframe
+              </h3>
+              <p class="text-slate-400 text-sm line-clamp-3 leading-relaxed">
+                Custom 5-inch autonomous testbed frame combining laser-cut carbon fiber center plates with vibration-isolated FDM TPU/PETG motor mounts and avionics bays.
+              </p>
+            </div>
+
+            <div class="space-y-4 pt-2">
+              <!-- Tags -->
+              <div class="flex flex-wrap gap-1.5">
+                
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-slatebg text-slate-300 border border-slate-800">
+                    Autodesk Fusion
+                  </span>
+                
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-slatebg text-slate-300 border border-slate-800">
+                    Laser Cutting
+                  </span>
+                
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-slatebg text-slate-300 border border-slate-800">
+                    TPU Dampening
+                  </span>
+                
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-slatebg text-slate-300 border border-slate-800">
+                    DFM
+                  </span>
+                
+              </div>
+
+              <!-- Inspect Subprojects Button -->
+              <button onclick="openProjectModal('proj-drone-testbed')" class="w-full py-2.5 px-4 rounded-xl bg-slatebg hover:bg-sky-500/15 text-sky-400 border border-slate-800 hover:border-sky-500/40 text-xs font-mono font-medium flex items-center justify-center gap-2 transition">
+                <span>Inspect Subprojects &amp; CAD</span>
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="arrow-up-right" aria-hidden="true" class="lucide lucide-arrow-up-right w-3.5 h-3.5"><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></svg>
+              </button>
+            </div>
+          </div>
+        </article><article class="group bg-surface border border-borderline hover:border-sky-500/50 rounded-2xl overflow-hidden flex flex-col transition-all duration-200 shadow-lg hover:shadow-sky-500/5">
+          <div class="relative aspect-[16/10] bg-slate-900 overflow-hidden border-b border-slate-800 cursor-pointer" onclick="openProjectModal('proj-test-rig')">
+            <img src="https://placehold.co/800x450/0f172a/38bdf8?text=Vertical+Drop+Test+Rig" alt="Laser-Cut &amp; Hardwood Drop-Test Rig" class="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300" onerror="this.src='https://placehold.co/800x450/111827/38bdf8?text=CAD+Project'">
+            <div class="absolute top-3 left-3 flex items-center gap-2">
+              <span class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-slatebg/90 text-sky-300 border border-slate-700 backdrop-blur-sm">
+                Composites &amp; Fab
+              </span>
+            </div>
+            <div class="absolute bottom-3 right-3">
+              <span class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-slatebg/90 text-amber-300 border border-slate-700 backdrop-blur-sm flex items-center gap-1">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="folder-tree" aria-hidden="true" class="lucide lucide-folder-tree w-3 h-3"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M3 5a2 2 0 0 0 2 2h3"></path><path d="M3 3v13a2 2 0 0 0 2 2h3"></path></svg>
+                1 Subproject
+              </span>
+            </div>
+          </div>
+
+          <div class="p-5 flex-1 flex flex-col justify-between space-y-4">
+            <div class="space-y-2">
+              <div class="flex items-center justify-between text-xs font-mono text-slate-400">
+                <span>2024 – 2025</span>
+              </div>
+              <h3 onclick="openProjectModal('proj-test-rig')" class="text-lg font-bold text-white group-hover:text-sky-400 transition cursor-pointer">
+                Laser-Cut &amp; Hardwood Drop-Test Rig
+              </h3>
+              <p class="text-slate-400 text-sm line-clamp-3 leading-relaxed">
+                Shop-built vertical guide rail test stand combining Baltic birch laser-cut carriages, hardwood framing, and linear bearings to measure landing gear deflection under controlled drop heights.
+              </p>
+            </div>
+
+            <div class="space-y-4 pt-2">
+              <!-- Tags -->
+              <div class="flex flex-wrap gap-1.5">
+                
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-slatebg text-slate-300 border border-slate-800">
+                    Laser Cutting
+                  </span>
+                
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-slatebg text-slate-300 border border-slate-800">
+                    Woodworking
+                  </span>
+                
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-slatebg text-slate-300 border border-slate-800">
+                    Test Engineering
+                  </span>
+                
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-slatebg text-slate-300 border border-slate-800">
+                    Onshape
+                  </span>
+                
+              </div>
+
+              <!-- Inspect Subprojects Button -->
+              <button onclick="openProjectModal('proj-test-rig')" class="w-full py-2.5 px-4 rounded-xl bg-slatebg hover:bg-sky-500/15 text-sky-400 border border-slate-800 hover:border-sky-500/40 text-xs font-mono font-medium flex items-center justify-center gap-2 transition">
+                <span>Inspect Subprojects &amp; CAD</span>
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="arrow-up-right" aria-hidden="true" class="lucide lucide-arrow-up-right w-3.5 h-3.5"><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></svg>
+              </button>
+            </div>
+          </div>
+        </article></div>
+    </section>
+
+    <!-- SKILLS & MANUFACTURING MATRIX -->
+    <section id="skills" class="max-w-6xl mx-auto px-4 sm:px-6 py-16 md:py-20 border-b border-borderline">
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
+        <div>
+          <div class="flex items-center gap-2 text-xs font-mono text-amber-400 uppercase tracking-wider mb-2">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="wrench" aria-hidden="true" class="lucide lucide-wrench w-3.5 h-3.5"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"></path></svg>
+            <span>Shop &amp; Design Stack</span>
+          </div>
+          <h2 class="text-2xl sm:text-3xl font-bold text-white tracking-tight">Technical Capabilities</h2>
+        </div>
+        <button onclick="addSkillGroup()" class="edit-only inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface hover:bg-slate-800 text-sky-400 border border-slate-700 text-xs font-medium transition">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="plus" aria-hidden="true" class="lucide lucide-plus w-3.5 h-3.5"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+          <span>Add Skill Category</span>
+        </button>
+      </div>
+
+      <div id="skills-grid" class="grid grid-cols-1 md:grid-cols-2 gap-6"><div class="bg-surface border border-borderline rounded-2xl p-6 space-y-4">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <div class="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/25 flex items-center justify-center text-sky-400">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="box" aria-hidden="true" class="lucide lucide-box w-4 h-4"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></svg>
+              </div>
+              <h3 class="font-bold text-white text-base">
+                CAD &amp; Engineering Design
+              </h3>
+            </div>
+            <button onclick="deleteSkillGroup(0)" class="edit-only text-slate-500 hover:text-rose-400 p-1">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-4 h-4"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+            </button>
+          </div>
+
+          <div class="flex flex-wrap gap-2">
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Onshape (Assemblies &amp; Drawings)</span>
+                <button onclick="deleteSkillItem(0, 0)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Autodesk Fusion (Fusion 360)</span>
+                <button onclick="deleteSkillItem(0, 1)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Parametric Modeling</span>
+                <button onclick="deleteSkillItem(0, 2)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Design for Manufacturing (DFM)</span>
+                <button onclick="deleteSkillItem(0, 3)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Tolerance Stack-up &amp; Fits</span>
+                <button onclick="deleteSkillItem(0, 4)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+
+            <button onclick="addSkillItem(0)" class="edit-only inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-sky-500/40 text-sky-400 hover:bg-sky-500/10 text-xs font-mono transition">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="plus" aria-hidden="true" class="lucide lucide-plus w-3 h-3"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+              <span>Add Skill</span>
+            </button>
+          </div>
+        </div><div class="bg-surface border border-borderline rounded-2xl p-6 space-y-4">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <div class="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/25 flex items-center justify-center text-sky-400">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="layers" aria-hidden="true" class="lucide lucide-layers w-4 h-4"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></svg>
+              </div>
+              <h3 class="font-bold text-white text-base">
+                Composites &amp; Shop Fabrication
+              </h3>
+            </div>
+            <button onclick="deleteSkillGroup(1)" class="edit-only text-slate-500 hover:text-rose-400 p-1">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-4 h-4"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+            </button>
+          </div>
+
+          <div class="flex flex-wrap gap-2">
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Carbon Fiber Wet Layups</span>
+                <button onclick="deleteSkillItem(1, 0)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Mold Making &amp; Vacuum Bagging</span>
+                <button onclick="deleteSkillItem(1, 1)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>CO2 Laser Cutting (Acrylic/Birch)</span>
+                <button onclick="deleteSkillItem(1, 2)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Woodworking &amp; Joinery</span>
+                <button onclick="deleteSkillItem(1, 3)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Hand &amp; Power Tool Prototyping</span>
+                <button onclick="deleteSkillItem(1, 4)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+
+            <button onclick="addSkillItem(1)" class="edit-only inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-sky-500/40 text-sky-400 hover:bg-sky-500/10 text-xs font-mono transition">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="plus" aria-hidden="true" class="lucide lucide-plus w-3 h-3"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+              <span>Add Skill</span>
+            </button>
+          </div>
+        </div><div class="bg-surface border border-borderline rounded-2xl p-6 space-y-4">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <div class="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/25 flex items-center justify-center text-sky-400">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="printer" aria-hidden="true" class="lucide lucide-printer w-4 h-4"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"></path><rect x="6" y="14" width="12" height="8" rx="1"></rect></svg>
+              </div>
+              <h3 class="font-bold text-white text-base">
+                Additive Manufacturing (FDM)
+              </h3>
+            </div>
+            <button onclick="deleteSkillGroup(2)" class="edit-only text-slate-500 hover:text-rose-400 p-1">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-4 h-4"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+            </button>
+          </div>
+
+          <div class="flex flex-wrap gap-2">
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>FDM 3D Printing &amp; Calibration</span>
+                <button onclick="deleteSkillItem(2, 0)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>PLA, PETG, ASA, 95A TPU</span>
+                <button onclick="deleteSkillItem(2, 1)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Carbon-Fiber Filled Filaments</span>
+                <button onclick="deleteSkillItem(2, 2)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Print Orientation for Strength</span>
+                <button onclick="deleteSkillItem(2, 3)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Heat-Set Inserts &amp; Post-Processing</span>
+                <button onclick="deleteSkillItem(2, 4)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+
+            <button onclick="addSkillItem(2)" class="edit-only inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-sky-500/40 text-sky-400 hover:bg-sky-500/10 text-xs font-mono transition">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="plus" aria-hidden="true" class="lucide lucide-plus w-3 h-3"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+              <span>Add Skill</span>
+            </button>
+          </div>
+        </div><div class="bg-surface border border-borderline rounded-2xl p-6 space-y-4">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <div class="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/25 flex items-center justify-center text-sky-400">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="compass" aria-hidden="true" class="lucide lucide-compass w-4 h-4"><circle cx="12" cy="12" r="10"></circle><path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"></path></svg>
+              </div>
+              <h3 class="font-bold text-white text-base">
+                UAV &amp; Aerospace Systems
+              </h3>
+            </div>
+            <button onclick="deleteSkillGroup(3)" class="edit-only text-slate-500 hover:text-rose-400 p-1">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-4 h-4"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+            </button>
+          </div>
+
+          <div class="flex flex-wrap gap-2">
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>UAV Landing Gear Design</span>
+                <button onclick="deleteSkillItem(3, 0)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Structural Load Path Analysis</span>
+                <button onclick="deleteSkillItem(3, 1)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Drop &amp; Impact Testing</span>
+                <button onclick="deleteSkillItem(3, 2)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Airframe Hardware Integration</span>
+                <button onclick="deleteSkillItem(3, 3)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span>Weight &amp; CG Optimization</span>
+                <button onclick="deleteSkillItem(3, 4)" class="edit-only text-slate-500 hover:text-rose-400">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-3 h-3"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                </button>
+              </span>
+            
+
+            <button onclick="addSkillItem(3)" class="edit-only inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-sky-500/40 text-sky-400 hover:bg-sky-500/10 text-xs font-mono transition">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="plus" aria-hidden="true" class="lucide lucide-plus w-3 h-3"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+              <span>Add Skill</span>
+            </button>
+          </div>
+        </div></div>
+    </section>
+
+    <!-- EXPERIENCE & LEADERSHIP -->
+    <section id="experience" class="max-w-6xl mx-auto px-4 sm:px-6 py-16 md:py-20 border-b border-borderline">
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
+        <div>
+          <div class="flex items-center gap-2 text-xs font-mono text-sky-400 uppercase tracking-wider mb-2">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="cpu" aria-hidden="true" class="lucide lucide-cpu w-3.5 h-3.5"><path d="M12 20v2"></path><path d="M12 2v2"></path><path d="M17 20v2"></path><path d="M17 2v2"></path><path d="M2 12h2"></path><path d="M2 17h2"></path><path d="M2 7h2"></path><path d="M20 12h2"></path><path d="M20 17h2"></path><path d="M20 7h2"></path><path d="M7 20v2"></path><path d="M7 2v2"></path><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="8" y="8" width="8" height="8" rx="1"></rect></svg>
+            <span>Leadership &amp; Teams</span>
+          </div>
+          <h2 class="text-2xl sm:text-3xl font-bold text-white tracking-tight">Engineering Experience</h2>
+        </div>
+        <button onclick="addExperienceItem()" class="edit-only inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface hover:bg-slate-800 text-sky-400 border border-slate-700 text-xs font-medium transition">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="plus" aria-hidden="true" class="lucide lucide-plus w-3.5 h-3.5"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+          <span>Add Role / Activity</span>
+        </button>
+      </div>
+
+      <div id="experience-list" class="space-y-5"><div class="bg-surface border border-borderline rounded-2xl p-6 relative">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 class="text-lg font-bold text-white">
+                Landing Gear Lead
+              </h3>
+              <p class="text-sm font-medium text-sky-400">
+                Amador UAVs (Competitive Autonomous Aircraft Team)
+              </p>
+            </div>
+            <div class="flex items-center gap-3">
+              <span class="px-3 py-1 rounded-md bg-slatebg border border-slate-800 text-xs font-mono text-amber-400">
+                2025 – Present
+              </span>
+              <button onclick="deleteExperienceItem(0)" class="edit-only text-slate-500 hover:text-rose-400 p-1">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-4 h-4"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+              </button>
+            </div>
+          </div>
+          <p class="text-slate-300 text-sm leading-relaxed">
+            Lead mechanical design, CAD modeling (Onshape), and carbon fiber fabrication for the aircraft's landing gear subsystem. Coordinate interface tolerances with airframe and avionics subteams, run drop-test validations, and mentor newer members on FDM 3D printing and composite safety.
+          </p>
+        </div><div class="bg-surface border border-borderline rounded-2xl p-6 relative">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 class="text-lg font-bold text-white">
+                Mechanical Engineering Student &amp; Maker
+              </h3>
+              <p class="text-sm font-medium text-sky-400">
+                High School Engineering &amp; Personal Workshop
+              </p>
+            </div>
+            <div class="flex items-center gap-3">
+              <span class="px-3 py-1 rounded-md bg-slatebg border border-slate-800 text-xs font-mono text-amber-400">
+                2024 – Present
+              </span>
+              <button onclick="deleteExperienceItem(1)" class="edit-only text-slate-500 hover:text-rose-400 p-1">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-4 h-4"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+              </button>
+            </div>
+          </div>
+          <p class="text-slate-300 text-sm leading-relaxed">
+            Design and fabricate custom mechanical assemblies using Autodesk Fusion, Onshape, FDM 3D printers, laser cutters, and woodworking tools. Focused on iterative prototyping, empirical testing, and clean engineering documentation.
+          </p>
+        </div></div>
+    </section>
+
+    <!-- CONTACT & INTERNSHIP INQUIRIES -->
+    <section id="contact" class="max-w-6xl mx-auto px-4 sm:px-6 py-16 md:py-20">
+      <div class="bg-surface border border-borderline rounded-2xl p-6 sm:p-10">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+          <div class="lg:col-span-7 space-y-4">
+            <span class="inline-block font-mono text-xs text-amber-400 uppercase tracking-wider">Internship &amp; Project Inquiries</span>
+            <h2 id="contact-heading" data-editable="true" data-path="contact.heading" class="text-2xl sm:text-3xl font-bold text-white" contenteditable="false" data-bound="true">Looking for a dedicated Mechanical Engineering intern or collaborator?</h2>
+            <p id="contact-subtext" data-editable="true" data-path="contact.subtext" class="text-slate-300 text-sm sm:text-base leading-relaxed" contenteditable="false" data-bound="true">I'm currently a high school sophomore actively building UAV structures and hardware projects, and open to summer or part-time mechanical engineering, R&amp;D, and fabrication internships. Feel free to reach out!</p>
+          </div>
+
+          <div class="lg:col-span-5 space-y-3">
+            <div class="p-4 rounded-xl bg-slatebg border border-slate-800 flex items-center justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="mail" aria-hidden="true" class="lucide lucide-mail w-4 h-4 text-sky-400 shrink-0"><path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"></path><rect x="2" y="4" width="20" height="16" rx="2"></rect></svg>
+                <span id="contact-email" data-editable="true" data-path="contact.email" class="text-sm font-mono text-slate-200 truncate" contenteditable="false" data-bound="true">tom.simon@example.com</span>
+              </div>
+              <button onclick="copyEmail()" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 shrink-0 transition">Copy</button>
+            </div>
+
+            <div class="p-4 rounded-xl bg-slatebg border border-slate-800 flex items-center gap-3">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="box" aria-hidden="true" class="lucide lucide-box w-4 h-4 text-amber-400 shrink-0"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></svg>
+              <span id="contact-cad-link" data-editable="true" data-path="contact.cadPortfolio" class="text-sm font-mono text-slate-200 truncate" contenteditable="false" data-bound="true">onshape.com/u/tom-simon-mech</span>
+            </div>
+
+            <div class="p-4 rounded-xl bg-slatebg border border-slate-800 flex items-center gap-3">
+              <i data-lucide="linkedin" class="w-4 h-4 text-sky-400 shrink-0"></i>
+              <span id="contact-linkedin" data-editable="true" data-path="contact.linkedin" class="text-sm font-mono text-slate-200 truncate" contenteditable="false" data-bound="true">linkedin.com/in/tom-simon-uav</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Footer -->
+  <footer class="border-t border-borderline py-8 text-center text-xs font-mono text-slate-500">
+    <div class="max-w-6xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
+      <span>© 2026 Tom Simon • Mechanical Engineering &amp; Aerospace Hardware</span>
+      <span>Editable Portfolio System • LocalStorage + Standalone HTML Export</span>
+    </div>
+  </footer>
+
+  <!-- PROJECT DETAIL & SUBPROJECT TABS MODAL -->
+  <div id="project-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-6 overflow-y-auto">
+    <div class="bg-surface border border-slate-700 rounded-2xl max-w-4xl w-full my-auto shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+      
+      <!-- Modal Top Header -->
+      <div class="px-5 sm:px-6 py-4 bg-slatebg border-b border-slate-800 flex items-center justify-between gap-4 shrink-0">
+        <div class="flex items-center gap-3 min-w-0">
+          <span id="modal-project-category" class="px-2.5 py-0.5 rounded text-xs font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30 shrink-0">Amador UAVs</span>
+          <span id="modal-project-date" class="text-xs font-mono text-slate-400 truncate">2025 – Present</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="modal-delete-project-btn" onclick="deleteCurrentModalProject()" class="edit-only px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-medium flex items-center gap-1.5 transition">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trash-2" aria-hidden="true" class="lucide lucide-trash-2 w-3.5 h-3.5"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+            <span>Delete Project</span>
+          </button>
+          <button onclick="closeProjectModal()" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-4 h-4"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Modal Scrollable Body -->
+      <div class="p-5 sm:p-6 overflow-y-auto space-y-6">
+        <!-- Project Title & Summary -->
+        <div>
+          <h3 id="modal-project-title" class="text-2xl sm:text-3xl font-bold text-white tracking-tight">Project Title</h3>
+          <p id="modal-project-summary" class="text-slate-300 text-sm sm:text-base mt-2 leading-relaxed">Project summary goes here.</p>
+          
+          <!-- Edit Mode Category & Date Controls -->
+          <div class="edit-only grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4 p-3 rounded-xl bg-slatebg border border-slate-800">
+            <div>
+              <label class="block text-[11px] font-mono text-slate-400 mb-1">PROJECT CATEGORY TAB</label>
+              <select id="modal-category-select" onchange="updateModalProjectField('category', this.value)" class="w-full bg-surface border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-sky-400">
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-mono text-slate-400 mb-1">TIMELINE / DATE</label>
+              <input id="modal-date-input" type="text" oninput="updateModalProjectField('date', this.value)" class="w-full bg-surface border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-sky-400">
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBPROJECT TABS BAR -->
+        <div class="border-b border-slate-800">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-[11px] font-mono text-slate-400 uppercase tracking-wider">Subproject Modules &amp; Assemblies</span>
+            <button onclick="addSubprojectTab()" class="edit-only inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 text-xs font-medium transition">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="plus" aria-hidden="true" class="lucide lucide-plus w-3 h-3"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+              <span>Add Subproject Tab</span>
+            </button>
+          </div>
+          <div id="subproject-tabs-bar" class="flex items-center gap-1.5 overflow-x-auto pb-2">
+            <!-- Subproject tabs rendered dynamically -->
+          </div>
+        </div>
+
+        <!-- ACTIVE SUBPROJECT CONTENT PANEL -->
+        <div id="subproject-content-panel" class="bg-slatebg border border-slate-800 rounded-xl p-4 sm:p-6 space-y-5">
+          <!-- Rendered dynamically -->
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- APPLICATION STATE & INTERACTIVE ENGINE -->
+  <script id="portfolio-engine">
+    // Default Starter Data tailored to High School Sophomore MechE & Amador UAVs Landing Gear Lead
+    const DEFAULT_DATA = {
+      profile: {
+        name: "Tom Simon",
+        role: "Mechanical Engineering Student & Landing Gear Lead at Amador UAVs",
+        status: "High School Sophomore • Open to MechE / R&D Internships",
+        bio: "I design, prototype, and test structural aerospace hardware—from carbon fiber composite landing gear assemblies for autonomous UAVs to precision FDM 3D-printed mechanisms. Experienced in Onshape, Autodesk Fusion, composite layups, laser cutting, and rapid shop fabrication.",
+        location: "Pleasanton, CA",
+        image: "https://placehold.co/600x450/111827/38bdf8?text=Amador+UAVs+%7C+CAD+%26+Composites",
+        statTeam: "Amador UAVs",
+        statRole: "Landing Gear Lead",
+        statCad: "Onshape & Fusion",
+        statGrade: "10th Grade (Sophomore)"
+      },
+      categories: [
+        "All Projects",
+        "Amador UAVs",
+        "CAD & Design",
+        "Composites & Fab"
+      ],
+      projects: [
+        {
+          id: "proj-uav-gear",
+          title: "Autonomous UAV Landing Gear System",
+          category: "Amador UAVs",
+          date: "2025 – Present",
+          coverImage: "https://placehold.co/800x450/0f172a/38bdf8?text=Amador+UAVs+Landing+Gear+Assembly",
+          summary: "Leading the mechanical design, carbon fiber layup manufacturing, and drop-impact testing of a lightweight, high-stiffness landing gear assembly for Amador UAVs' competition aircraft.",
+          tags: ["Onshape", "Carbon Fiber Layup", "FDM 3D Printing", "UAV Structures"],
+          subprojects: [
+            {
+              id: "sub-gear-overview",
+              tabTitle: "1. System Overview",
+              heading: "Full Landing Gear Architecture & Load Requirements",
+              description: "Designed to absorb vertical hard-landing sink rates while maintaining ground clearance for ventral payloads and LiDAR sensors. Iterated in Onshape with parametric mounting brackets so strut angles and track width can be adjusted without rebuilding the assembly.",
+              image: "https://placehold.co/800x450/111827/38bdf8?text=Onshape+Full+Gear+Assembly",
+              specs: [
+                { label: "Target Mass Budget", value: "< 420 g total assembly" },
+                { label: "Primary CAD", value: "Onshape (Parametric Assembly)" },
+                { label: "Design Load Factor", value: "3.5G hard-landing impact" },
+                { label: "Status", value: "Flight-Ready Prototype v2" }
+              ]
+            },
+            {
+              id: "sub-gear-cf",
+              tabTitle: "2. Carbon Fiber Struts",
+              heading: "Wet Layup & Vacuum-Bagged Carbon Fiber Strut Fabrication",
+              description: "Fabricated custom curved main gear legs using bidirectional 3K twill carbon fiber weave and structural epoxy over a CNC/laser-cut foam and MDF mold. Optimized fiber orientation (0°/90° and ±45° plies) to resist bending moments while flexing slightly to dissipate landing energy.",
+              image: "https://placehold.co/800x450/111827/f59e0b?text=Carbon+Fiber+Layup+Struts",
+              specs: [
+                { label: "Material", value: "3K Twill Carbon Fiber + Epoxy" },
+                { label: "Layup Schedule", value: "6-ply quasi-isotropic" },
+                { label: "Weight Savings", value: "38% lighter than 6061-T6 aluminum" },
+                { label: "Post-Processing", value: "Laser-guided trim & sealed edges" }
+              ]
+            },
+            {
+              id: "sub-gear-mounts",
+              tabTitle: "3. Fuselage Mounts (CAD/FDM)",
+              heading: "3D-Printed Fuselage Hardpoints & Shear-Pin Joint",
+              description: "Modeled interlocking fuselage mounting clevises in Autodesk Fusion and Onshape. Printed functional prototypes in carbon-fiber-reinforced PETG/Nylon with brass heat-set inserts and sacrificial nylon shear bolts to protect the main airframe during extreme crash loads.",
+              image: "https://placehold.co/800x450/111827/38bdf8?text=FDM+Fuselage+Clevis+Joint",
+              specs: [
+                { label: "FDM Material", value: "PETG-CF / ASA (0.2mm layer)" },
+                { label: "Hardware", value: "M4 316 Stainless + Heat-Set Inserts" },
+                { label: "Fail-Safe Feature", value: "Sacrificial M3 Nylon Shear Pin" },
+                { label: "Tolerance Fit", value: "±0.15 mm calibrated bore fit" }
+              ]
+            }
+          ]
+        },
+        {
+          id: "proj-drone-testbed",
+          title: "Modular Carbon-FDM Quadcopter Airframe",
+          category: "CAD & Design",
+          date: "2025",
+          coverImage: "https://placehold.co/800x450/0f172a/f59e0b?text=Modular+UAV+Airframe+CAD",
+          summary: "Custom 5-inch autonomous testbed frame combining laser-cut carbon fiber center plates with vibration-isolated FDM TPU/PETG motor mounts and avionics bays.",
+          tags: ["Autodesk Fusion", "Laser Cutting", "TPU Dampening", "DFM"],
+          subprojects: [
+            {
+              id: "sub-frame-cad",
+              tabTitle: "1. Frame CAD & Packaging",
+              heading: "Avionics Stack Packaging & Center-of-Gravity Balancing",
+              description: "Modeled every electronic component (flight controller, ESC, GPS mast, battery) in Autodesk Fusion to ensure the center of gravity aligned within 1.5 mm of the thrust center.",
+              image: "https://placehold.co/800x450/111827/f59e0b?text=Fusion+360+Avionics+Layout",
+              specs: [
+                { label: "CAD Suite", value: "Autodesk Fusion" },
+                { label: "Wheelbase", value: "225 mm True-X" },
+                { label: "Dry Weight", value: "148 g (Frame + Hardware)" },
+                { label: "CG Accuracy", value: "Within 1.2 mm of geometric center" }
+              ]
+            },
+            {
+              id: "sub-frame-tpu",
+              tabTitle: "2. TPU Vibration Mounts",
+              heading: "95A TPU Gyro & Camera Isolation Mounts",
+              description: "Tuned extrusion temperatures and retraction settings on my FDM printer to produce flexible 95A TPU soft-mounts that reduced high-frequency motor noise reaching the IMU.",
+              image: "https://placehold.co/800x450/111827/38bdf8?text=FDM+TPU+Vibration+Isolators",
+              specs: [
+                { label: "Filament", value: "95A Shore Hardness TPU" },
+                { label: "Infill Strategy", value: "25% Gyroid for isotropic flex" },
+                { label: "Nozzle Temp", value: "228°C Direct Drive" },
+                { label: "Result", value: "Cleaner gyro logs at full throttle" }
+              ]
+            }
+          ]
+        },
+        {
+          id: "proj-test-rig",
+          title: "Laser-Cut & Hardwood Drop-Test Rig",
+          category: "Composites & Fab",
+          date: "2024 – 2025",
+          coverImage: "https://placehold.co/800x450/0f172a/38bdf8?text=Vertical+Drop+Test+Rig",
+          summary: "Shop-built vertical guide rail test stand combining Baltic birch laser-cut carriages, hardwood framing, and linear bearings to measure landing gear deflection under controlled drop heights.",
+          tags: ["Laser Cutting", "Woodworking", "Test Engineering", "Onshape"],
+          subprojects: [
+            {
+              id: "sub-rig-structure",
+              tabTitle: "1. Frame & Guide Carriage",
+              heading: "Woodworking Base & Laser-Cut Birch Carriage",
+              description: "Built a rigid hardwood A-frame base using mortise-and-tenon joinery and fabricated a slotted Baltic birch plywood carriage on the laser cutter with kerf-compensated finger joints.",
+              image: "https://placehold.co/800x450/111827/38bdf8?text=Laser+Cut+Carriage+%26+Base",
+              specs: [
+                { label: "Materials", value: "Poplar Hardwood + 6mm Baltic Birch" },
+                { label: "Laser Kerf Offset", value: "0.08 mm press-fit joints" },
+                { label: "Max Drop Height", value: "1.2 meters" },
+                { label: "Instrumentation", value: "High-speed 240fps scale backdrop" }
+              ]
+            }
+          ]
+        }
+      ],
+      skills: [
+        {
+          id: "skill-cad",
+          category: "CAD & Engineering Design",
+          icon: "box",
+          items: ["Onshape (Assemblies & Drawings)", "Autodesk Fusion (Fusion 360)", "Parametric Modeling", "Design for Manufacturing (DFM)", "Tolerance Stack-up & Fits"]
+        },
+        {
+          id: "skill-composites",
+          category: "Composites & Shop Fabrication",
+          icon: "layers",
+          items: ["Carbon Fiber Wet Layups", "Mold Making & Vacuum Bagging", "CO2 Laser Cutting (Acrylic/Birch)", "Woodworking & Joinery", "Hand & Power Tool Prototyping"]
+        },
+        {
+          id: "skill-3dp",
+          category: "Additive Manufacturing (FDM)",
+          icon: "printer",
+          items: ["FDM 3D Printing & Calibration", "PLA, PETG, ASA, 95A TPU", "Carbon-Fiber Filled Filaments", "Print Orientation for Strength", "Heat-Set Inserts & Post-Processing"]
+        },
+        {
+          id: "skill-aero",
+          category: "UAV & Aerospace Systems",
+          icon: "compass",
+          items: ["UAV Landing Gear Design", "Structural Load Path Analysis", "Drop & Impact Testing", "Airframe Hardware Integration", "Weight & CG Optimization"]
+        }
+      ],
+      experience: [
+        {
+          id: "exp-1",
+          role: "Landing Gear Lead",
+          organization: "Amador UAVs (Competitive Autonomous Aircraft Team)",
+          period: "2025 – Present",
+          description: "Lead mechanical design, CAD modeling (Onshape), and carbon fiber fabrication for the aircraft's landing gear subsystem. Coordinate interface tolerances with airframe and avionics subteams, run drop-test validations, and mentor newer members on FDM 3D printing and composite safety."
+        },
+        {
+          id: "exp-2",
+          role: "Mechanical Engineering Student & Maker",
+          organization: "High School Engineering & Personal Workshop",
+          period: "2024 – Present",
+          description: "Design and fabricate custom mechanical assemblies using Autodesk Fusion, Onshape, FDM 3D printers, laser cutters, and woodworking tools. Focused on iterative prototyping, empirical testing, and clean engineering documentation."
+        }
+      ],
+      contact: {
+        heading: "Looking for a dedicated Mechanical Engineering intern or collaborator?",
+        subtext: "I'm currently a high school sophomore actively building UAV structures and hardware projects, and open to summer or part-time mechanical engineering, R&D, and fabrication internships. Feel free to reach out!",
+        email: "tom.simon@example.com",
+        cadPortfolio: "onshape.com/u/tom-simon-mech",
+        linkedin: "linkedin.com/in/tom-simon-uav"
+      }
+    };
+
+    const STORAGE_KEY = "mech_eng_portfolio_v2";
+    let portfolioData = loadPortfolioData();
+    let isEditMode = false;
+    let activeCategory = "All Projects";
+    let activeModalProjectId = null;
+    let activeSubprojectIndex = 0;
+
+    // Load data from localStorage or embedded exported state
+    function loadPortfolioData() {
+      try {
+        // Check if an exported state exists inside the document
+        const embeddedScript = document.getElementById("embedded-portfolio-state");
+        if (embeddedScript && embeddedScript.textContent.trim()) {
+          const parsedEmbedded = JSON.parse(embeddedScript.textContent);
+          if (parsedEmbedded && parsedEmbedded.profile) {
+            return parsedEmbedded;
+          }
+        }
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) {
+          return JSON.parse(saved);
+        }
+      } catch (e) {
+        console.warn("Could not load saved portfolio data, using default:", e);
+      }
+      return JSON.parse(JSON.stringify(DEFAULT_DATA));
+    }
+
+    function savePortfolioData(silent = true) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(portfolioData));
+        if (!silent) {
+          showToast("Changes saved to browser storage", "success");
+        }
+      } catch (e) {
+        showToast("Storage full (try smaller images)", "error");
+      }
+    }
+
+    // Toast notification helper
+    function showToast(message, type = "info") {
+      const container = document.getElementById("toast-container");
+      const toast = document.createElement("div");
+      const colors = type === "success"
+        ? "bg-emerald-950/90 border-emerald-500/40 text-emerald-200"
+        : type === "error"
+        ? "bg-rose-950/90 border-rose-500/40 text-rose-200"
+        : "bg-slate-900/95 border-sky-500/40 text-sky-200";
+      toast.className = `px-4 py-2.5 rounded-xl border text-xs font-medium shadow-xl backdrop-blur-md transition-all duration-300 ${colors}`;
+      toast.textContent = message;
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = "0";
+        setTimeout(() => toast.remove(), 300);
+      }, 2600);
+    }
+
+    // Custom Confirmation Dialog (replaces window.confirm)
+    function customConfirm(title, message, onConfirm) {
+      const modal = document.getElementById("confirm-modal");
+      document.getElementById("confirm-title").textContent = title;
+      document.getElementById("confirm-message").textContent = message;
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+
+      const okBtn = document.getElementById("confirm-ok-btn");
+      const cancelBtn = document.getElementById("confirm-cancel-btn");
+
+      const cleanup = () => {
+        modal.classList.add("hidden");
+        modal.classList.remove("flex");
+        okBtn.onclick = null;
+        cancelBtn.onclick = null;
+      };
+
+      okBtn.onclick = () => {
+        cleanup();
+        onConfirm();
+      };
+      cancelBtn.onclick = cleanup;
+    }
+
+    // Toggle Edit Mode
+    function toggleEditMode() {
+      isEditMode = !isEditMode;
+      document.body.classList.toggle("edit-mode-active", isEditMode);
+
+      const label = document.getElementById("edit-btn-label");
+      const indicator = document.getElementById("edit-indicator");
+      const banner = document.getElementById("edit-banner");
+
+      if (isEditMode) {
+        label.textContent = "Edit Mode: ON";
+        indicator.className = "w-2 h-2 rounded-full bg-sky-400 animate-ping";
+        banner.classList.remove("hidden");
+        showToast("Edit Mode enabled — click any text to edit", "info");
+      } else {
+        label.textContent = "Edit Mode: OFF";
+        indicator.className = "w-2 h-2 rounded-full bg-slate-500";
+        banner.classList.add("hidden");
+        savePortfolioData(false);
+      }
+
+      applyContentEditableState();
+      renderAll();
+    }
+
+    // Bind inline contenteditable elements
+    function applyContentEditableState() {
+      const editables = document.querySelectorAll('[data-editable="true"]');
+      editables.forEach(el => {
+        el.setAttribute("contenteditable", isEditMode ? "true" : "false");
+        if (!el.dataset.bound) {
+          el.dataset.bound = "true";
+          el.addEventListener("blur", () => {
+            const path = el.dataset.path;
+            if (path) {
+              setByPath(portfolioData, path, el.innerText.trim());
+              if (path === "profile.name") {
+                document.getElementById("nav-name").textContent = el.innerText.trim();
+              }
+              savePortfolioData(true);
+            }
+          });
+        }
+      });
+    }
+
+    function setByPath(obj, path, value) {
+      const keys = path.split(".");
+      let current = obj;
+      for (let i = 0; i < keys.length - 1; i++) {
+        current = current[keys[i]];
+      }
+      current[keys[keys.length - 1]] = value;
+    }
+
+    // Image Upload & URL Handlers
+    function handleImageUpload(event, targetPath, callback) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        const dataUrl = e.target.result;
+        if (targetPath) {
+          setByPath(portfolioData, targetPath, dataUrl);
+          savePortfolioData(false);
+          renderAll();
+        }
+        if (callback) callback(dataUrl);
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function promptImageURL(targetPath, callback) {
+      // Inline lightweight prompt input via toast/modal
+      const url = window.prompt("Paste an image URL (e.g., https://...):");
+      if (url && url.trim()) {
+        if (targetPath) {
+          setByPath(portfolioData, targetPath, url.trim());
+          savePortfolioData(false);
+          renderAll();
+        }
+        if (callback) callback(url.trim());
+      }
+    }
+
+    // Render Profile & Contact Static Fields
+    function renderProfileAndContact() {
+      const p = portfolioData.profile;
+      document.getElementById("nav-name").textContent = p.name;
+      document.getElementById("hero-name").textContent = p.name;
+      document.getElementById("hero-role").textContent = p.role;
+      document.getElementById("hero-status").textContent = p.status;
+      document.getElementById("hero-bio").textContent = p.bio;
+      document.getElementById("hero-location").textContent = p.location;
+      document.getElementById("hero-image").src = p.image;
+      document.getElementById("stat-team").textContent = p.statTeam;
+      document.getElementById("stat-role").textContent = p.statRole;
+      document.getElementById("stat-cad").textContent = p.statCad;
+      document.getElementById("stat-grade").textContent = p.statGrade;
+
+      const c = portfolioData.contact;
+      document.getElementById("contact-heading").textContent = c.heading;
+      document.getElementById("contact-subtext").textContent = c.subtext;
+      document.getElementById("contact-email").textContent = c.email;
+      document.getElementById("contact-cad-link").textContent = c.cadPortfolio;
+      document.getElementById("contact-linkedin").textContent = c.linkedin;
+    }
+
+    // Render Category Tabs
+    function renderCategoryTabs() {
+      const container = document.getElementById("category-tabs-container");
+      container.innerHTML = "";
+
+      portfolioData.categories.forEach((cat, idx) => {
+        const isActive = cat === activeCategory;
+        const btnWrap = document.createElement("div");
+        btnWrap.className = "inline-flex items-center gap-1";
+
+        const btn = document.createElement("button");
+        btn.className = isActive
+          ? "px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium bg-sky-500 text-slate-950 shadow-sm transition"
+          : "px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium bg-surface hover:bg-slate-800 text-slate-300 border border-slate-800 transition";
+        btn.textContent = cat;
+        btn.onclick = () => {
+          activeCategory = cat;
+          renderCategoryTabs();
+          renderProjectsGrid();
+        };
+        btnWrap.appendChild(btn);
+
+        // Allow deleting custom categories in Edit Mode (except "All Projects")
+        if (isEditMode && idx > 0) {
+          const delBtn = document.createElement("button");
+          delBtn.className = "p-1 text-slate-500 hover:text-rose-400 transition";
+          delBtn.title = "Remove category tab";
+          delBtn.innerHTML = `<i data-lucide="x" class="w-3.5 h-3.5"></i>`;
+          delBtn.onclick = () => {
+            portfolioData.categories.splice(idx, 1);
+            if (activeCategory === cat) activeCategory = "All Projects";
+            savePortfolioData(true);
+            renderCategoryTabs();
+            renderProjectsGrid();
+          };
+          btnWrap.appendChild(delBtn);
+        }
+
+        container.appendChild(btnWrap);
+      });
+
+      // Add Category Tab button in Edit Mode
+      if (isEditMode) {
+        const addCatBtn = document.createElement("button");
+        addCatBtn.className = "px-3 py-1.5 rounded-lg text-xs font-mono bg-slate-800/80 hover:bg-slate-700 text-sky-300 border border-dashed border-sky-500/40 flex items-center gap-1 transition";
+        addCatBtn.innerHTML = `<i data-lucide="plus" class="w-3 h-3"></i><span>New Tab</span>`;
+        addCatBtn.onclick = () => {
+          const newCat = window.prompt("Enter new category tab name (e.g., Woodworking, Robotics):");
+          if (newCat && newCat.trim() && !portfolioData.categories.includes(newCat.trim())) {
+            portfolioData.categories.push(newCat.trim());
+            savePortfolioData(false);
+            renderCategoryTabs();
+          }
+        };
+        container.appendChild(addCatBtn);
+      }
+    }
+
+    // Render Project Cards Grid
+    function renderProjectsGrid() {
+      const grid = document.getElementById("projects-grid");
+      grid.innerHTML = "";
+
+      const filtered = activeCategory === "All Projects"
+        ? portfolioData.projects
+        : portfolioData.projects.filter(p => p.category === activeCategory);
+
+      if (filtered.length === 0) {
+        grid.innerHTML = `
+          <div class="col-span-full py-12 text-center bg-surface/50 border border-dashed border-slate-800 rounded-2xl">
+            <p class="text-slate-400 text-sm">No projects in "${activeCategory}" yet.</p>
+          </div>
+        `;
+        return;
+      }
+
+      filtered.forEach(project => {
+        const card = document.createElement("article");
+        card.className = "group bg-surface border border-borderline hover:border-sky-500/50 rounded-2xl overflow-hidden flex flex-col transition-all duration-200 shadow-lg hover:shadow-sky-500/5";
+
+        const subCount = project.subprojects ? project.subprojects.length : 0;
+
+        card.innerHTML = `
+          <div class="relative aspect-[16/10] bg-slate-900 overflow-hidden border-b border-slate-800 cursor-pointer" onclick="openProjectModal('${project.id}')">
+            <img src="${project.coverImage}" alt="${escapeHtml(project.title)}" class="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300" onerror="this.src='https://placehold.co/800x450/111827/38bdf8?text=CAD+Project'" />
+            <div class="absolute top-3 left-3 flex items-center gap-2">
+              <span class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-slatebg/90 text-sky-300 border border-slate-700 backdrop-blur-sm">
+                ${escapeHtml(project.category)}
+              </span>
+            </div>
+            <div class="absolute bottom-3 right-3">
+              <span class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-slatebg/90 text-amber-300 border border-slate-700 backdrop-blur-sm flex items-center gap-1">
+                <i data-lucide="folder-tree" class="w-3 h-3"></i>
+                ${subCount} ${subCount === 1 ? 'Subproject' : 'Subprojects'}
+              </span>
+            </div>
+          </div>
+
+          <div class="p-5 flex-1 flex flex-col justify-between space-y-4">
+            <div class="space-y-2">
+              <div class="flex items-center justify-between text-xs font-mono text-slate-400">
+                <span>${escapeHtml(project.date)}</span>
+              </div>
+              <h3 onclick="openProjectModal('${project.id}')" class="text-lg font-bold text-white group-hover:text-sky-400 transition cursor-pointer">
+                ${escapeHtml(project.title)}
+              </h3>
+              <p class="text-slate-400 text-sm line-clamp-3 leading-relaxed">
+                ${escapeHtml(project.summary)}
+              </p>
+            </div>
+
+            <div class="space-y-4 pt-2">
+              <!-- Tags -->
+              <div class="flex flex-wrap gap-1.5">
+                ${(project.tags || []).map(tag => `
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-slatebg text-slate-300 border border-slate-800">
+                    ${escapeHtml(tag)}
+                  </span>
+                `).join("")}
+              </div>
+
+              <!-- Inspect Subprojects Button -->
+              <button onclick="openProjectModal('${project.id}')" class="w-full py-2.5 px-4 rounded-xl bg-slatebg hover:bg-sky-500/15 text-sky-400 border border-slate-800 hover:border-sky-500/40 text-xs font-mono font-medium flex items-center justify-center gap-2 transition">
+                <span>${isEditMode ? 'Edit Project & Subprojects' : 'Inspect Subprojects & CAD'}</span>
+                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+          </div>
+        `;
+        grid.appendChild(card);
+      });
+    }
+
+    // Add New Project
+    function addNewProject() {
+      const defaultCat = activeCategory !== "All Projects" ? activeCategory : (portfolioData.categories[1] || "Amador UAVs");
+      const newProj = {
+        id: "proj-" + Date.now(),
+        title: "New Engineering Project (Click to Edit)",
+        category: defaultCat,
+        date: "2026",
+        coverImage: "https://placehold.co/800x450/0f172a/38bdf8?text=New+Engineering+Build",
+        summary: "Describe the engineering problem, your CAD/fabrication approach, and key results.",
+        tags: ["Onshape", "FDM 3D Printing"],
+        subprojects: [
+          {
+            id: "sub-" + Date.now(),
+            tabTitle: "1. Overview & CAD",
+            heading: "Primary Assembly & Design Notes",
+            description: "Add details about your CAD modeling, material choices, tolerances, and testing.",
+            image: "https://placehold.co/800x450/111827/38bdf8?text=Subproject+CAD+Render",
+            specs: [
+              { label: "CAD Software", value: "Onshape / Fusion" },
+              { label: "Fabrication", value: "FDM 3D Print / Laser Cut" }
+            ]
+          }
+        ]
+      };
+      portfolioData.projects.unshift(newProj);
+      savePortfolioData(false);
+      renderProjectsGrid();
+      lucide.createIcons();
+      openProjectModal(newProj.id);
+    }
+
+    // PROJECT MODAL & SUBPROJECT TABS
+    function openProjectModal(projectId) {
+      const project = portfolioData.projects.find(p => p.id === projectId);
+      if (!project) return;
+
+      activeModalProjectId = projectId;
+      activeSubprojectIndex = 0;
+
+      const modal = document.getElementById("project-modal");
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+      document.body.style.overflow = "hidden";
+
+      renderProjectModalContent();
+    }
+
+    function closeProjectModal() {
+      const modal = document.getElementById("project-modal");
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+      document.body.style.overflow = "";
+      activeModalProjectId = null;
+      renderProjectsGrid();
+      lucide.createIcons();
+    }
+
+    function renderProjectModalContent() {
+      const project = portfolioData.projects.find(p => p.id === activeModalProjectId);
+      if (!project) return;
+
+      document.getElementById("modal-project-category").textContent = project.category;
+      document.getElementById("modal-project-date").textContent = project.date;
+
+      const titleEl = document.getElementById("modal-project-title");
+      const summaryEl = document.getElementById("modal-project-summary");
+      titleEl.textContent = project.title;
+      summaryEl.textContent = project.summary;
+
+      if (isEditMode) {
+        titleEl.setAttribute("contenteditable", "true");
+        titleEl.setAttribute("data-editable", "true");
+        titleEl.onblur = () => {
+          project.title = titleEl.innerText.trim();
+          savePortfolioData(true);
+        };
+
+        summaryEl.setAttribute("contenteditable", "true");
+        summaryEl.setAttribute("data-editable", "true");
+        summaryEl.onblur = () => {
+          project.summary = summaryEl.innerText.trim();
+          savePortfolioData(true);
+        };
+
+        // Populate category selector
+        const catSelect = document.getElementById("modal-category-select");
+        catSelect.innerHTML = portfolioData.categories
+          .filter(c => c !== "All Projects")
+          .map(c => `<option value="${escapeHtml(c)}" ${c === project.category ? "selected" : ""}>${escapeHtml(c)}</option>`)
+          .join("");
+
+        document.getElementById("modal-date-input").value = project.date;
+      } else {
+        titleEl.removeAttribute("contenteditable");
+        titleEl.removeAttribute("data-editable");
+        summaryEl.removeAttribute("contenteditable");
+        summaryEl.removeAttribute("data-editable");
+      }
+
+      // Render Subproject Tabs Bar
+      const tabsBar = document.getElementById("subproject-tabs-bar");
+      tabsBar.innerHTML = "";
+
+      if (!project.subprojects || project.subprojects.length === 0) {
+        project.subprojects = [{
+          id: "sub-default",
+          tabTitle: "Overview",
+          heading: "Project Details",
+          description: "Click Edit Mode to customize this subproject.",
+          image: project.coverImage,
+          specs: []
+        }];
+      }
+
+      if (activeSubprojectIndex >= project.subprojects.length) {
+        activeSubprojectIndex = 0;
+      }
+
+      project.subprojects.forEach((sub, index) => {
+        const isTabActive = index === activeSubprojectIndex;
+        const tabBtn = document.createElement("button");
+        tabBtn.className = isTabActive
+          ? "px-3.5 py-2 rounded-lg text-xs font-mono font-semibold bg-sky-500/20 text-sky-300 border border-sky-500/40 whitespace-nowrap transition flex items-center gap-2"
+          : "px-3.5 py-2 rounded-lg text-xs font-mono text-slate-400 hover:text-slate-200 hover:bg-slate-800/70 border border-transparent whitespace-nowrap transition";
+        tabBtn.textContent = sub.tabTitle;
+        tabBtn.onclick = () => {
+          activeSubprojectIndex = index;
+          renderProjectModalContent();
+        };
+        tabsBar.appendChild(tabBtn);
+      });
+
+      // Render Active Subproject Details
+      const sub = project.subprojects[activeSubprojectIndex];
+      const panel = document.getElementById("subproject-content-panel");
+
+      panel.innerHTML = `
+        <!-- Edit Mode Subproject Tab Title & Delete Controls -->
+        <div class="edit-only flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
+          <div class="flex items-center gap-2 flex-1 min-w-[220px]">
+            <label class="text-[11px] font-mono text-slate-400 shrink-0">TAB NAME:</label>
+            <input type="text" value="${escapeHtml(sub.tabTitle)}" oninput="updateSubprojectField('tabTitle', this.value)" class="w-full bg-surface border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-sky-300 focus:outline-none focus:border-sky-400" />
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="setAsProjectCover()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 transition">Set Image as Cover</button>
+            ${project.subprojects.length > 1 ? `
+              <button onclick="deleteCurrentSubproject()" class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs transition">Delete Tab</button>
+            ` : ''}
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <!-- Subproject Image -->
+          <div class="lg:col-span-6 space-y-2">
+            <div class="relative rounded-xl overflow-hidden bg-slate-900 border border-slate-800 aspect-[16/10]">
+              <img src="${sub.image}" alt="${escapeHtml(sub.heading)}" class="w-full h-full object-cover" onerror="this.src='https://placehold.co/800x450/111827/38bdf8?text=Subproject+Visual'" />
+              <div class="edit-only absolute inset-0 bg-slate-950/75 flex flex-col items-center justify-center gap-2 p-3">
+                <label class="cursor-pointer px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 transition">
+                  <i data-lucide="upload" class="w-3.5 h-3.5"></i>
+                  <span>Upload Subproject Image</span>
+                  <input type="file" accept="image/*" class="hidden" onchange="handleSubprojectImageUpload(event)" />
+                </label>
+                <button onclick="promptSubprojectImageURL()" class="text-[11px] font-mono text-slate-300 underline hover:text-white">Or paste image URL</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Subproject Heading, Notes & Technical Specs -->
+          <div class="lg:col-span-6 space-y-4">
+            <h4 id="sub-heading-el" ${isEditMode ? 'contenteditable="true" data-editable="true"' : ''} class="text-xl font-bold text-white">${escapeHtml(sub.heading)}</h4>
+            <p id="sub-desc-el" ${isEditMode ? 'contenteditable="true" data-editable="true"' : ''} class="text-slate-300 text-sm leading-relaxed">${escapeHtml(sub.description)}</p>
+
+            <!-- Technical Specifications Table -->
+            <div class="pt-2">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[11px] font-mono text-slate-400 uppercase tracking-wider">Engineering Specs &amp; Metrics</span>
+                <button onclick="addSubprojectSpec()" class="edit-only text-[11px] font-mono text-sky-400 hover:underline">+ Add Spec Row</button>
+              </div>
+              <div class="divide-y divide-slate-800 border border-slate-800 rounded-xl overflow-hidden bg-surface">
+                ${(sub.specs || []).map((sp, sIdx) => `
+                  <div class="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+                    <span ${isEditMode ? `contenteditable="true" data-editable="true" onblur="updateSubprojectSpec(${sIdx}, 'label', this.innerText.trim())"` : ''} class="font-mono text-slate-400">${escapeHtml(sp.label)}</span>
+                    <div class="flex items-center gap-2">
+                      <span ${isEditMode ? `contenteditable="true" data-editable="true" onblur="updateSubprojectSpec(${sIdx}, 'value', this.innerText.trim())"` : ''} class="font-medium text-slate-100 text-right">${escapeHtml(sp.value)}</span>
+                      <button onclick="deleteSubprojectSpec(${sIdx})" class="edit-only text-slate-500 hover:text-rose-400">
+                        <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                      </button>
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      if (isEditMode) {
+        const subHeadingEl = document.getElementById("sub-heading-el");
+        const subDescEl = document.getElementById("sub-desc-el");
+        subHeadingEl.onblur = () => {
+          sub.heading = subHeadingEl.innerText.trim();
+          savePortfolioData(true);
+        };
+        subDescEl.onblur = () => {
+          sub.description = subDescEl.innerText.trim();
+          savePortfolioData(true);
+        };
+      }
+
+      lucide.createIcons();
+    }
+
+    function updateModalProjectField(field, value) {
+      const project = portfolioData.projects.find(p => p.id === activeModalProjectId);
+      if (!project) return;
+      project[field] = value;
+      if (field === "category") {
+        document.getElementById("modal-project-category").textContent = value;
+      } else if (field === "date") {
+        document.getElementById("modal-project-date").textContent = value;
+      }
+      savePortfolioData(true);
+    }
+
+    function updateSubprojectField(field, value) {
+      const project = portfolioData.projects.find(p => p.id === activeModalProjectId);
+      if (!project) return;
+      project.subprojects[activeSubprojectIndex][field] = value;
+      savePortfolioData(true);
+      if (field === "tabTitle") {
+        // Update active tab button label immediately without losing input focus
+        const buttons = document.getElementById("subproject-tabs-bar").querySelectorAll("button");
+        if (buttons[activeSubprojectIndex]) {
+          buttons[activeSubprojectIndex].textContent = value;
+        }
+      }
+    }
+
+    function handleSubprojectImageUpload(event) {
+      handleImageUpload(event, null, (dataUrl) => {
+        const project = portfolioData.projects.find(p => p.id === activeModalProjectId);
+        if (!project) return;
+        project.subprojects[activeSubprojectIndex].image = dataUrl;
+        if (activeSubprojectIndex === 0) project.coverImage = dataUrl;
+        savePortfolioData(false);
+        renderProjectModalContent();
+      });
+    }
+
+    function promptSubprojectImageURL() {
+      promptImageURL(null, (url) => {
+        const project = portfolioData.projects.find(p => p.id === activeModalProjectId);
+        if (!project) return;
+        project.subprojects[activeSubprojectIndex].image = url;
+        if (activeSubprojectIndex === 0) project.coverImage = url;
+        savePortfolioData(false);
+        renderProjectModalContent();
+      });
+    }
+
+    function setAsProjectCover() {
+      const project = portfolioData.projects.find(p => p.id === activeModalProjectId);
+      if (!project) return;
+      project.coverImage = project.subprojects[activeSubprojectIndex].image;
+      savePortfolioData(false);
+      showToast("Updated main project card cover image", "success");
+    }
+
+    function addSubprojectTab() {
+      const project = portfolioData.projects.find(p => p.id === activeModalProjectId);
+      if (!project) return;
+      const nextNum = project.subprojects.length + 1;
+      project.subprojects.push({
+        id: "sub-" + Date.now(),
+        tabTitle: `${nextNum}. New Subproject`,
+        heading: "Subproject Subsystem & Fabrication",
+        description: "Document this subproject's CAD design, materials, tools used, and test outcomes.",
+        image: "https://placehold.co/800x450/111827/38bdf8?text=New+Subproject+Assembly",
+        specs: [
+          { label: "Materials", value: "Carbon Fiber / PETG" },
+          { label: "Tools", value: "Onshape, FDM Printer" }
+        ]
+      });
+      activeSubprojectIndex = project.subprojects.length - 1;
+      savePortfolioData(false);
+      renderProjectModalContent();
+    }
+
+    function deleteCurrentSubproject() {
+      const project = portfolioData.projects.find(p => p.id === activeModalProjectId);
+      if (!project || project.subprojects.length <= 1) return;
+      project.subprojects.splice(activeSubprojectIndex, 1);
+      activeSubprojectIndex = Math.max(0, activeSubprojectIndex - 1);
+      savePortfolioData(false);
+      renderProjectModalContent();
+    }
+
+    function addSubprojectSpec() {
+      const project = portfolioData.projects.find(p => p.id === activeModalProjectId);
+      if (!project) return;
+      project.subprojects[activeSubprojectIndex].specs.push({ label: "Specification", value: "Value" });
+      savePortfolioData(true);
+      renderProjectModalContent();
+    }
+
+    function updateSubprojectSpec(specIdx, key, val) {
+      const project = portfolioData.projects.find(p => p.id === activeModalProjectId);
+      if (!project) return;
+      project.subprojects[activeSubprojectIndex].specs[specIdx][key] = val;
+      savePortfolioData(true);
+    }
+
+    function deleteSubprojectSpec(specIdx) {
+      const project = portfolioData.projects.find(p => p.id === activeModalProjectId);
+      if (!project) return;
+      project.subprojects[activeSubprojectIndex].specs.splice(specIdx, 1);
+      savePortfolioData(true);
+      renderProjectModalContent();
+    }
+
+    function deleteCurrentModalProject() {
+      const project = portfolioData.projects.find(p => p.id === activeModalProjectId);
+      if (!project) return;
+      customConfirm("Delete Project", `Remove "${project.title}" and all of its subprojects?`, () => {
+        portfolioData.projects = portfolioData.projects.filter(p => p.id !== activeModalProjectId);
+        savePortfolioData(false);
+        closeProjectModal();
+      });
+    }
+
+    // SKILLS MATRIX RENDER & EDIT
+    function renderSkillsGrid() {
+      const grid = document.getElementById("skills-grid");
+      grid.innerHTML = "";
+
+      portfolioData.skills.forEach((group, gIdx) => {
+        const card = document.createElement("div");
+        card.className = "bg-surface border border-borderline rounded-2xl p-6 space-y-4";
+
+        card.innerHTML = `
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <div class="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/25 flex items-center justify-center text-sky-400">
+                <i data-lucide="${group.icon || 'wrench'}" class="w-4 h-4"></i>
+              </div>
+              <h3 ${isEditMode ? `contenteditable="true" data-editable="true" onblur="updateSkillGroupTitle(${gIdx}, this.innerText.trim())"` : ''} class="font-bold text-white text-base">
+                ${escapeHtml(group.category)}
+              </h3>
+            </div>
+            <button onclick="deleteSkillGroup(${gIdx})" class="edit-only text-slate-500 hover:text-rose-400 p-1">
+              <i data-lucide="trash-2" class="w-4 h-4"></i>
+            </button>
+          </div>
+
+          <div class="flex flex-wrap gap-2">
+            ${group.items.map((item, iIdx) => `
+              <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slatebg border border-slate-800 text-xs font-mono text-slate-200">
+                <span ${isEditMode ? `contenteditable="true" data-editable="true" onblur="updateSkillItem(${gIdx}, ${iIdx}, this.innerText.trim())"` : ''}>${escapeHtml(item)}</span>
+                <button onclick="deleteSkillItem(${gIdx}, ${iIdx})" class="edit-only text-slate-500 hover:text-rose-400">
+                  <i data-lucide="x" class="w-3 h-3"></i>
+                </button>
+              </span>
+            `).join("")}
+
+            <button onclick="addSkillItem(${gIdx})" class="edit-only inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-sky-500/40 text-sky-400 hover:bg-sky-500/10 text-xs font-mono transition">
+              <i data-lucide="plus" class="w-3 h-3"></i>
+              <span>Add Skill</span>
+            </button>
+          </div>
+        `;
+        grid.appendChild(card);
+      });
+    }
+
+    function updateSkillGroupTitle(gIdx, val) {
+      portfolioData.skills[gIdx].category = val;
+      savePortfolioData(true);
+    }
+
+    function deleteSkillGroup(gIdx) {
+      portfolioData.skills.splice(gIdx, 1);
+      savePortfolioData(false);
+      renderSkillsGrid();
+      lucide.createIcons();
+    }
+
+    function addSkillGroup() {
+      portfolioData.skills.push({
+        id: "skill-" + Date.now(),
+        category: "New Capability Group",
+        icon: "cpu",
+        items: ["New Tool / Process"]
+      });
+      savePortfolioData(false);
+      renderSkillsGrid();
+      lucide.createIcons();
+    }
+
+    function updateSkillItem(gIdx, iIdx, val) {
+      portfolioData.skills[gIdx].items[iIdx] = val;
+      savePortfolioData(true);
+    }
+
+    function deleteSkillItem(gIdx, iIdx) {
+      portfolioData.skills[gIdx].items.splice(iIdx, 1);
+      savePortfolioData(true);
+      renderSkillsGrid();
+      lucide.createIcons();
+    }
+
+    function addSkillItem(gIdx) {
+      portfolioData.skills[gIdx].items.push("New Skill");
+      savePortfolioData(true);
+      renderSkillsGrid();
+      lucide.createIcons();
+    }
+
+    // EXPERIENCE TIMELINE RENDER & EDIT
+    function renderExperienceList() {
+      const list = document.getElementById("experience-list");
+      list.innerHTML = "";
+
+      portfolioData.experience.forEach((exp, idx) => {
+        const card = document.createElement("div");
+        card.className = "bg-surface border border-borderline rounded-2xl p-6 relative";
+        card.innerHTML = `
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 ${isEditMode ? `contenteditable="true" data-editable="true" onblur="updateExpField(${idx}, 'role', this.innerText.trim())"` : ''} class="text-lg font-bold text-white">
+                ${escapeHtml(exp.role)}
+              </h3>
+              <p ${isEditMode ? `contenteditable="true" data-editable="true" onblur="updateExpField(${idx}, 'organization', this.innerText.trim())"` : ''} class="text-sm font-medium text-sky-400">
+                ${escapeHtml(exp.organization)}
+              </p>
+            </div>
+            <div class="flex items-center gap-3">
+              <span ${isEditMode ? `contenteditable="true" data-editable="true" onblur="updateExpField(${idx}, 'period', this.innerText.trim())"` : ''} class="px-3 py-1 rounded-md bg-slatebg border border-slate-800 text-xs font-mono text-amber-400">
+                ${escapeHtml(exp.period)}
+              </span>
+              <button onclick="deleteExperienceItem(${idx})" class="edit-only text-slate-500 hover:text-rose-400 p-1">
+                <i data-lucide="trash-2" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+          <p ${isEditMode ? `contenteditable="true" data-editable="true" onblur="updateExpField(${idx}, 'description', this.innerText.trim())"` : ''} class="text-slate-300 text-sm leading-relaxed">
+            ${escapeHtml(exp.description)}
+          </p>
+        `;
+        list.appendChild(card);
+      });
+    }
+
+    function updateExpField(idx, field, val) {
+      portfolioData.experience[idx][field] = val;
+      savePortfolioData(true);
+    }
+
+    function addExperienceItem() {
+      portfolioData.experience.push({
+        id: "exp-" + Date.now(),
+        role: "Engineering Role / Internship",
+        organization: "Organization or Team Name",
+        period: "2026",
+        description: "Describe your engineering responsibilities, hardware built, and outcomes."
+      });
+      savePortfolioData(false);
+      renderExperienceList();
+      lucide.createIcons();
+    }
+
+    function deleteExperienceItem(idx) {
+      portfolioData.experience.splice(idx, 1);
+      savePortfolioData(false);
+      renderExperienceList();
+      lucide.createIcons();
+    }
+
+    // Copy email helper
+    function copyEmail() {
+      const email = portfolioData.contact.email;
+      const tempInput = document.createElement("input");
+      tempInput.value = email;
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      document.execCommand("copy");
+      document.body.removeChild(tempInput);
+      showToast("Copied email to clipboard!", "success");
+    }
+
+    // Export Standalone HTML with all user edits baked in
+    function exportStandaloneHTML() {
+      // Temporarily disable edit mode classes before serializing
+      const wasEditing = isEditMode;
+      if (wasEditing) {
+        document.body.classList.remove("edit-mode-active");
+        document.getElementById("edit-banner").classList.add("hidden");
+        document.getElementById("edit-btn-label").textContent = "Edit Mode: OFF";
+        document.getElementById("edit-indicator").className = "w-2 h-2 rounded-full bg-slate-500";
+      }
+
+      // Close modal if open
+      const modal = document.getElementById("project-modal");
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+
+      // Clone document and inject current JSON state so it loads identically everywhere
+      const docClone = document.documentElement.cloneNode(true);
+      let stateTag = docClone.querySelector("#embedded-portfolio-state");
+      if (!stateTag) {
+        stateTag = docClone.ownerDocument.createElement("script");
+        stateTag.id = "embedded-portfolio-state";
+        stateTag.type = "application/json";
+        docClone.querySelector("head").appendChild(stateTag);
+      }
+      stateTag.textContent = JSON.stringify(portfolioData);
+
+      const htmlContent = "<!DOCTYPE html>\n" + docClone.outerHTML;
+      const blob = new Blob([htmlContent], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const safeName = (portfolioData.profile.name || "engineering-portfolio").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+      a.href = url;
+      a.download = `${safeName}-portfolio.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+
+      if (wasEditing) {
+        document.body.classList.add("edit-mode-active");
+        document.getElementById("edit-banner").classList.remove("hidden");
+        document.getElementById("edit-btn-label").textContent = "Edit Mode: ON";
+        document.getElementById("edit-indicator").className = "w-2 h-2 rounded-full bg-sky-400 animate-ping";
+      }
+
+      showToast("Downloaded standalone HTML with all edits saved!", "success");
+    }
+
+    function exportJSONBackup() {
+      const blob = new Blob([JSON.stringify(portfolioData, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "portfolio-backup.json";
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("JSON backup downloaded", "success");
+    }
+
+    function promptResetData() {
+      customConfirm(
+        "Reset Portfolio to Template",
+        "This will erase your local edits and restore the starter Amador UAVs template. Continue?",
+        () => {
+          localStorage.removeItem(STORAGE_KEY);
+          portfolioData = JSON.parse(JSON.stringify(DEFAULT_DATA));
+          activeCategory = "All Projects";
+          renderAll();
+          showToast("Reset to starter template", "info");
+        }
+      );
+    }
+
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return "";
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function renderAll() {
+      renderProfileAndContact();
+      renderCategoryTabs();
+      renderProjectsGrid();
+      renderSkillsGrid();
+      renderExperienceList();
+      applyContentEditableState();
+      lucide.createIcons();
+    }
+
+    // Initialize on load
+    window.addEventListener("DOMContentLoaded", () => {
+      renderAll();
+    });
+  </script>
+
+</body></html>
